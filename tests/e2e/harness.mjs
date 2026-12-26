@@ -122,6 +122,32 @@ export async function connected(options, size) {
   return page;
 }
 export const paint = (page, r, g, b) => type(page, `printf '\\e[48;2;${r};${g};${b}m\\e[2J\\e[H'\n`);
+
+/// Both link tests report the median and the nearest-rank 95th percentile.
+export function latencyStats(samples) {
+  assert(samples.length && samples.every(Number.isFinite), 'missing latency measurement');
+  const values = [...samples].sort((a, b) => a - b);
+  const half = values.length / 2;
+  const median = (values[Math.ceil(half) - 1] + values[Math.floor(half)]) / 2;
+  return { median, p95: values[Math.ceil(values.length * 0.95) - 1] };
+}
+
+// Console background colours 1 and 4, as rendered in crates/console/src/picture.rs.
+export const marker = i => i % 2 ? [4, [90, 156, 232]] : [1, [224, 90, 90]];
+
+/// Start on green, then have each key select its own colour without echo or Enter.
+export async function keyLatencies(page, count, interval) {
+  const loop = `for ((i=0; i<${count}; i++)); do read -rsn1 c; printf '\\e[H\\e[4%sm    \\e[0m' "$c"; done`;
+  await type(page, `clear; printf '\\e[42m    \\e[0m'; ${loop}\n`);
+  await sees(page, [108, 191, 95], { x: 0.002, y: 0.004 });
+  const rounds = [];
+  for (let i = 0; i < count; i++) {
+    rounds.push(await page.evaluate(([digit, rgb]) => viewer.latency(() => viewer.press('Digit' + digit), rgb), marker(i)));
+    await sleep(interval);
+  }
+  return rounds;
+}
+
 export const file = name => join(dir, name);
 export const content = name => until(name, () => existsSync(file(name)) && readFileSync(file(name), 'utf8') || null);
 export const free = seconds => until('the session ending', async () => !(await status()).session, seconds);

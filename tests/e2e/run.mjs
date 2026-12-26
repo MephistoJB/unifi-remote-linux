@@ -3,8 +3,8 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  agentLog, ask, assert, begin, cli, connected, content, dir, file, free, heard, last, leave, open, paint, record, run, same,
-  sees, sleep, socket, status, tell, type, until,
+  agentLog, ask, assert, begin, cli, connected, content, dir, file, free, heard, keyLatencies, last, latencyStats, leave,
+  marker, open, paint, record, run, same, sees, sleep, socket, status, tell, type, until,
 } from './harness.mjs';
 
 const agent = await begin(['--helper', '/nonexistent', '--console-command', 'bash', '--norc', '--noprofile', '-i']);
@@ -299,23 +299,38 @@ const tests = {
     await cli(['password', 'remove']);
     await cli(['source', 'auto']);
   },
+  async 'latency uses the same ranks for ordinary and simulated links'() {
+    same(latencyStats([3, 1, 2]), { median: 2, p95: 3 }, 'odd sample count');
+    same(latencyStats(Array.from({ length: 40 }, (_, i) => 40 - i)), { median: 20.5, p95: 38 }, '40 keys');
+  },
+  async 'latency ignores an unrelated picture and fails if the marker never arrives'() {
+    const page = await connected();
+    // Send a blue screen while waiting for red. Even a newly received picture can be wrong.
+    const error = await page.evaluate(async rgb => {
+      try {
+        await viewer.latency(() => viewer.type("printf '\\e[44m\\e[2J\\e[H'\n"), rgb, 1);
+      } catch (e) {
+        return e.message;
+      }
+    }, marker(0)[1]);
+    await sees(page, marker(1)[1]);
+    assert(error?.includes('did not appear'), 'an unrelated frame satisfied the latency check');
+    await leave(page);
+  },
   async 'latency and load'() {
     const page = await connected();
     await sleep(1500);
-    const rounds = [];
-    for (let i = 0; i < 40; i++) {
-      rounds.push(await page.evaluate(() => viewer.latency('KeyX')));
-      await sleep(120);
-    }
-    const middle = name => rounds.map(r => r[name]).sort((a, b) => a - b);
-    const show = list => `median ${list[20].toFixed(1)} ms, 95% ${list[37].toFixed(1)} ms`;
-    console.log(`    key to frame received: ${show(middle('received'))}`);
-    console.log(`    key to frame shown:    ${show(middle('total'))}`);
+    const rounds = await keyLatencies(page, 40, 120);
+    const show = name => {
+      const { median, p95 } = latencyStats(rounds.map(r => r[name]));
+      return `median ${median.toFixed(1)} ms, 95% ${p95.toFixed(1)} ms`;
+    };
+    console.log(`    key to frame received: ${show('received')}`);
+    console.log(`    key to frame shown:    ${show('total')}`);
     const ticks = () => readFileSync(`/proc/${agent.pid}/stat`, 'utf8').split(') ')[1].split(' ').slice(11, 13).reduce((a, b) => a + Number(b), 0);
     const load = async seconds => { const before = ticks(); await sleep(seconds * 1000); return (ticks() - before) / seconds; };
     console.log(`    CPU, still screen:     ${(await load(5)).toFixed(1)}% of a core`);
-    // The keys of the first part are still on the line: Ctrl+U takes them away.
-    await type(page, '\u0015clear; while :; do date +%N; sleep 0.03; done\n');
+    await type(page, 'clear; while :; do date +%N; sleep 0.03; done\n');
     await sleep(500);
     const calm = await page.evaluate(() => viewer.stats());
     console.log(`    CPU, line every 30 ms: ${(await load(5)).toFixed(1)}% of a core`);

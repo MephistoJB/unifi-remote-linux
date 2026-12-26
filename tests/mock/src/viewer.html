@@ -178,14 +178,29 @@ class Viewer {
     throw new Error(`wanted ${rgb} width ${width}, saw ${JSON.stringify(seen)}`);
   }
 
-  /// Milliseconds from sending a key to presenting the frame it changed. The screen must be still.
-  async latency(code) {
-    const shown = this.frame();
+  /// A still screen also sends frames. Count only the new colour in the top left corner.
+  async latency(send, rgb, seconds = 15) {
+    const video = document.getElementById('video');
+    const matches = () => this.look(0.002, 0.004)?.rgb.every((c, i) => Math.abs(c - rgb[i]) < 40);
+    if (matches()) throw new Error('latency marker already visible');
     const sent = performance.now();
-    this.key(code, true);
-    const meta = await shown;
-    this.key(code, false);
-    return { total: performance.now() - sent, received: meta.receiveTime - sent, presented: meta.presentationTime - sent };
+    send();
+    return new Promise((resolve, reject) => {
+      const check = (now, meta) => {
+        const total = performance.now() - sent;
+        if (!matches()) {
+          next = video.requestVideoFrameCallback(check);
+          return;
+        }
+        clearTimeout(timer);
+        resolve({ total, received: meta.receiveTime - sent, presented: meta.presentationTime - sent });
+      };
+      let next = video.requestVideoFrameCallback(check);
+      const timer = setTimeout(() => {
+        video.cancelVideoFrameCallback(next);
+        reject(new Error(`latency marker ${rgb} did not appear`));
+      }, seconds * this.options.slow * 1000);
+    });
   }
 
   async stats() {
