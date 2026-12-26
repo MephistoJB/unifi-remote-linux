@@ -1,16 +1,66 @@
 //! When the next picture goes to the encoder, and how large it is.
 
-use source::SHOW_AGAIN;
+use source::{Codec, SHOW_AGAIN, WIDE};
 use std::time::{Duration, Instant};
 
-/// The largest picture encoded, on its long and short side.
+/// The usual picture limit, on its long and short side.
 const LARGEST: (u32, u32) = (3840, 2160);
 /// NVENC's AV1 refuses anything smaller, and no window is.
 const SMALLEST: (u32, u32) = (192, 128);
 
+/// An encoder can pass the small startup check but fail on the real desktop.
+/// Remember that failure through resizes for the rest of this source.
+#[derive(Default, PartialEq)]
+enum Width {
+    #[default]
+    Standard,
+    Wide,
+    Rejected,
+}
+
+#[derive(Default)]
+pub struct Viewport {
+    size: Option<(u32, u32)>,
+    width: Width,
+}
+
+impl Viewport {
+    pub fn update(&mut self, size: Option<(u32, u32)>, codec: Codec, native_wide: bool) {
+        self.size = size;
+        if self.width != Width::Rejected {
+            self.width = if native_wide && matches!(codec, Codec::Av1 | Codec::H265) {
+                Width::Wide
+            } else {
+                Width::Standard
+            };
+        }
+    }
+
+    pub fn fit(&self, screen: (u32, u32)) -> (u32, u32) {
+        fit(screen, self.size, self.width == Width::Wide)
+    }
+
+    pub fn retry_narrower(&mut self, failed: (u32, u32)) -> bool {
+        if !ultrawide(failed) || self.width == Width::Rejected {
+            return false;
+        }
+        self.width = Width::Rejected;
+        true
+    }
+}
+
+pub fn ultrawide(size: (u32, u32)) -> bool {
+    size.0 > LARGEST.0
+}
+
 /// The size to encode a `screen` at for a viewer's window: never enlarged, the same shape, even.
-pub fn fit(screen: (u32, u32), viewport: Option<(u32, u32)>) -> (u32, u32) {
-    let largest = if screen.0 >= screen.1 {
+fn fit(screen: (u32, u32), viewport: Option<(u32, u32)>, native_wide: bool) -> (u32, u32) {
+    let largest = if native_wide
+        && viewport.is_some_and(|(width, height)| width > LARGEST.0 && height > 0)
+        && u64::from(screen.0) * u64::from(WIDE.1) >= u64::from(screen.1) * u64::from(LARGEST.0)
+    {
+        WIDE
+    } else if screen.0 >= screen.1 {
         LARGEST
     } else {
         (LARGEST.1, LARGEST.0)
@@ -25,7 +75,13 @@ pub fn fit(screen: (u32, u32), viewport: Option<(u32, u32)>) -> (u32, u32) {
             .min(f64::from(limit.1) / f64::from(screen.1.max(1)));
     }
     let side = |length: u32, least: u32| {
-        let even = (f64::from(length) * scale / 2.0).round() as u32 * 2;
+        let half = f64::from(length) * scale / 2.0;
+        let even = if largest == WIDE {
+            half.floor()
+        } else {
+            half.round()
+        } as u32
+            * 2;
         even.max(least)
     };
     (side(screen.0, SMALLEST.0), side(screen.1, SMALLEST.1))
@@ -195,7 +251,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_encoder_failure_falls_back_once_even_after_a_resize() {
+        let mut view = Viewport::default();
+        let smaller = (3840, 1080);
+        for codec in [Codec::H264, Codec::H264High] {
+            view.update(Some(WIDE), codec, true);
+            assert_eq!(view.fit(WIDE), smaller);
+        }
+        for codec in [Codec::H265, Codec::Av1] {
+            view.update(Some(WIDE), codec, true);
+            assert_eq!(view.fit(WIDE), WIDE);
+            view.update(Some(WIDE), codec, false);
+            assert_eq!(view.fit(WIDE), smaller);
+        }
+        view.update(Some(WIDE), Codec::H265, true);
+        assert!(view.retry_narrower(WIDE));
+        assert_eq!(view.fit(WIDE), smaller);
+        assert!(!view.retry_narrower(smaller));
+        view.update(Some((2560, 1440)), Codec::H265, true);
+        assert_eq!(view.fit(WIDE), (2560, 720));
+        view.update(Some(WIDE), Codec::H265, true);
+        assert_eq!(view.fit(WIDE), smaller);
+        assert!(!view.retry_narrower(WIDE));
+    }
+
+    #[test]
+    fn ultrawide_needs_both_ends_and_a_real_window() {
+        let window = Some(WIDE);
+        assert_eq!(fit(WIDE, window, true), WIDE);
+        assert_eq!(fit(WIDE, Some((5119, 1440)), true), (5118, 1438));
+        assert_eq!(fit((7680, 2160), Some((7680, 2160)), true), WIDE);
+        assert_eq!(fit(WIDE, window, false), (3840, 1080));
+        assert_eq!(fit(WIDE, None, true), (3840, 1080));
+        assert_eq!(fit(WIDE, Some((0, 0)), true), (3840, 1080));
+        assert_eq!(fit(WIDE, Some((2560, 1440)), true), (2560, 720));
+        assert_eq!(fit((2560, 1440), window, true), (2560, 1440));
+        assert_eq!(fit((4096, 2304), Some((5120, 2880)), true), LARGEST);
+        assert_eq!(fit((2160, 3840), Some((5120, 5120)), true), (2160, 3840));
+        assert!(ultrawide(WIDE));
+        assert!(!ultrawide(LARGEST));
+    }
+
+    #[test]
     fn a_picture_fits_the_window_and_the_limit() {
+        let fit = |screen, viewport| fit(screen, viewport, false);
         assert_eq!(fit((1920, 1080), None), (1920, 1080));
         assert_eq!(fit((1920, 1080), Some((0, 0))), (1920, 1080));
         assert_eq!(fit((1920, 1080), Some((4000, 4000))), (1920, 1080));

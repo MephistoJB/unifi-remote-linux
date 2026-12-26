@@ -236,6 +236,14 @@ impl Encoder {
             gst_app::AppSinkCallbacks::builder()
                 .new_sample(move |sink| {
                     let sample = sink.pull_sample().map_err(|_| gst::FlowError::Eos)?;
+                    if crate::pace::ultrawide(size) && sample.caps().and_then(size_of) != Some(size)
+                    {
+                        let _ = sender.send(Msg::EncoderFailed {
+                            number,
+                            message: "unexpected encoded dimensions".into(),
+                        });
+                        return Err(gst::FlowError::NotNegotiated);
+                    }
                     let frame = frame_of(&sample).ok_or(gst::FlowError::Error)?;
                     // The main loop is gone only when the program is ending.
                     let _ = sender.send(Msg::Encoded { number, frame });
@@ -293,7 +301,14 @@ impl Encoder {
 
     /// Sets the bitrate and the frame rate it is spread over.
     pub fn set_target(&mut self, (bitrate, frame_rate): (u32, u32)) {
+        // The signalled main tier at level 5.1 allows at most 40 Mbit/s. Include the
+        // conversion to the encoder's nominal frame rate when a viewer asks for few frames.
         let nominal = nominal_bitrate(bitrate, frame_rate);
+        let nominal = if crate::pace::ultrawide(self.size) {
+            nominal.min(source::WIDE_BITRATE)
+        } else {
+            nominal
+        };
         if !self.way.quiet
             && self
                 .nominal
@@ -476,6 +491,64 @@ mod tests {
             let actual = caps.parse::<gst::Caps>().unwrap();
             assert_eq!(memory(&actual), expected, "{caps}");
         }
+    }
+
+    // x265 is a stand-in for the hardware encoder in a lab with no GPU.
+    #[test]
+    #[ignore = "requires the x265enc, h265parse and avdec_h265 GStreamer plugins"]
+    fn ultrawide_hevc_round_trip() {
+        gst::init().unwrap();
+        static SOFTWARE: Way = Way {
+            codec: Codec::H265,
+            name: "x265enc",
+            settings: [
+                "tune=zerolatency speed-preset=ultrafast",
+                "option-string=pools=none:frame-threads=1:bframes=0:wpp=0",
+            ],
+            format: "I420",
+            on_card: false,
+            unit: 1000,
+            buffer: Buffer::None,
+            quiet: false,
+        };
+        let (width, height) = source::WIDE;
+        let caps = gst::Caps::builder("video/x-raw")
+            .field("format", "BGRx")
+            .field("width", width as i32)
+            .field("height", height as i32)
+            .build();
+        let (tx, rx) = channel();
+        let mut encoder =
+            Encoder::start(&SOFTWARE, &caps, source::WIDE, (8_000_000, 30), 1, tx).unwrap();
+        encoder.set_target((50_000_000, 5));
+        assert_eq!(encoder.nominal, Some(source::WIDE_BITRATE));
+        let mut pixels = vec![0_u8; (width * height * 4) as usize];
+        for row in pixels.chunks_exact_mut(width as usize * 4) {
+            row[width as usize * 2..].fill(255);
+        }
+        encoder
+            .encode(&gst::Buffer::from_mut_slice(pixels), 42_000, true)
+            .unwrap();
+        let frame = match rx.recv_timeout(TEST_FRAME_WITHIN).unwrap() {
+            Msg::Encoded { frame, .. } => frame,
+            other => panic!("expected encoded picture, got {other:?}"),
+        };
+        assert!(frame.keyframe && frame.at == 42_000);
+        let pipeline = launch("appsrc name=in format=time caps=video/x-h265,stream-format=byte-stream,alignment=au ! h265parse ! avdec_h265 thread-type=slice max-threads=2 ! videoconvert ! video/x-raw,format=GRAY8 ! appsink name=out sync=false").unwrap();
+        let input = part::<gst_app::AppSrc>(&pipeline, "in").unwrap();
+        let output = part::<gst_app::AppSink>(&pipeline, "out").unwrap();
+        pipeline.set_state(gst::State::Playing).unwrap();
+        input
+            .push_buffer(gst::Buffer::from_mut_slice(frame.data))
+            .unwrap();
+        input.end_of_stream().unwrap();
+        let decoded = output.try_pull_sample(gst::ClockTime::from_seconds(4));
+        stop(&pipeline);
+        let sample = decoded.expect("a decodable keyframe");
+        assert_eq!(sample.caps().and_then(size_of), Some(source::WIDE));
+        let pixels = sample.buffer().unwrap().map_readable().unwrap();
+        let row = pixels.len() / height as usize * (height as usize / 2);
+        assert!(pixels[row + 64] < 32 && pixels[row + width as usize - 64] > 215);
     }
 
     #[test]

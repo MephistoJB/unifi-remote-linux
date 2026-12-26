@@ -98,6 +98,18 @@ const tests = {
     assert(!existsSync(file('forbidden')), 'a watcher typed');
     await leave(watcher);
   },
+  async 'streaming priority applies to the next connection'() {
+    for (const [priority, fps] of [['latency', 30], ['quality', 10], ['balanced', 15]]) {
+      await cli(['tune', '--priority', priority]);
+      const page = await connected();
+      same((await status()).performance.priority, priority, 'saved priority');
+      same(await page.evaluate(() => viewer.offer.includes('/playout-delay')), priority === 'latency', 'playout hint');
+      await tell(page, 'control', { type: 'quality', maxBitrate: 1500000, maxFrameRate: 60 });
+      const target = await page.evaluate(() => viewer.until(m => m.type === 'videoTarget' && m.bitrate === 1500000));
+      same(target.frameRate, fps, priority);
+      await leave(page);
+    }
+  },
   async 'Ctrl+Alt+Del is unavailable on the console, and quality is followed'() {
     const page = await connected();
     await tell(page, 'control', { type: 'ctrlAltDel' });
@@ -315,6 +327,17 @@ const tests = {
     }, marker(0)[1]);
     await sees(page, marker(1)[1]);
     assert(error?.includes('did not appear'), 'an unrelated frame satisfied the latency check');
+    await leave(page);
+  },
+  async 'a repeated key cannot consume the next latency sample'() {
+    const page = await connected();
+    await page.evaluate(() => {
+      const tap = viewer.press.bind(viewer);
+      viewer.press = key => { tap(key); tap(key); };
+    });
+    same((await keyLatencies(page, 4, 30)).length, 4, 'distinct colour changes');
+    await type(page, 'echo ready > ' + file('after-latency') + '\n');
+    same(await content('after-latency'), 'ready\n', 'the key loop stopped');
     await leave(page);
   },
   async 'latency and load'() {

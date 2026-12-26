@@ -8,6 +8,7 @@ mod keys;
 mod picture;
 mod pty;
 
+pub use encoder::Detail;
 pub use pty::Program;
 
 use alacritty_terminal::{
@@ -56,11 +57,15 @@ const REOPEN_AFTER: Duration = Duration::from_millis(20);
 
 /// Starts a console and gives the service's end of its socket.
 pub fn start(program: Program) -> io::Result<UnixStream> {
+    start_with_detail(program, Detail::Balanced)
+}
+
+pub fn start_with_detail(program: Program, detail: Detail) -> io::Result<UnixStream> {
     let (service, own) = UnixStream::pair()?;
     thread::Builder::new()
         .name("console".into())
         .spawn(move || {
-            if let Err(error) = run(&own, &program) {
+            if let Err(error) = run(&own, &program, detail) {
                 log::warn!("console: {error}");
                 let failed = Event::Failed {
                     code: "captureUnavailable".into(),
@@ -82,7 +87,7 @@ enum Wake {
     HungUp,
 }
 
-fn run(mut socket: &UnixStream, program: &Program) -> io::Result<()> {
+fn run(mut socket: &UnixStream, program: &Program, detail: Detail) -> io::Result<()> {
     let Some(Command::Start {
         control, clipboard, ..
     }) = read_command(&mut socket)?
@@ -97,7 +102,7 @@ fn run(mut socket: &UnixStream, program: &Program) -> io::Result<()> {
     let commands = socket.try_clone()?;
     let sender = wakes.clone();
     thread::spawn(move || forward_commands(commands, &sender));
-    Console::new(socket, program, wakes, control, clipboard)?.serve(&inbox)
+    Console::new(socket, program, wakes, control, clipboard, detail)?.serve(&inbox)
 }
 
 fn forward_commands(mut socket: UnixStream, to: &SyncSender<Wake>) {
@@ -213,9 +218,10 @@ impl<'a> Console<'a> {
         wakes: SyncSender<Wake>,
         control: bool,
         clipboard_allowed: bool,
+        detail: Detail,
     ) -> io::Result<Self> {
         let picture = Picture::new(FIRST_WINDOW).ok_or_else(|| failure("no font"))?;
-        let encoder = Encoder::new(FIRST_TARGET.0, FIRST_TARGET.1).map_err(failure)?;
+        let encoder = Encoder::new(FIRST_TARGET.0, FIRST_TARGET.1, detail).map_err(failure)?;
         let terminal = Terminal::start(program, picture.columns, picture.lines)?;
         let (typed, to_type) = channel::<Vec<u8>>();
         let mut writer = terminal.handle()?;
@@ -472,7 +478,7 @@ impl<'a> Console<'a> {
             } => {
                 self.encoder.target(bitrate, frame_rate).map_err(failure)?;
             }
-            Command::Viewport { size } => self.window = size.or(self.window),
+            Command::Viewport { size, .. } => self.window = size.or(self.window),
             Command::Keyframe => self.keyframe = true,
             Command::CtrlAltDel => self.tell(&Event::CtrlAltDel { shown: false })?,
             // There is one screen.

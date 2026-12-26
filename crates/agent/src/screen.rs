@@ -4,6 +4,7 @@ use crate::{
     lock::Guard,
     logind::{Desktop, Logind},
     store::SourceChoice,
+    video::Feed,
 };
 use console::Program;
 use nix::{
@@ -116,7 +117,7 @@ pub struct Shown {
 
 /// A running source.
 pub struct Screen {
-    commands: threads::Sender<Command>,
+    commands: Arc<threads::Sender<Command>>,
     gone: oneshot::Receiver<()>,
 }
 
@@ -129,10 +130,20 @@ impl Screen {
         view: &View,
         source: u32,
         events: mpsc::Sender<Option<Event>>,
-        frames: mpsc::Sender<Shown>,
+        frames: Feed,
     ) -> io::Result<Self> {
         let (socket, child) = match kind {
-            Kind::Console => (console::start(sources.console.clone())?, None),
+            Kind::Console => {
+                let detail = match frames.priority() {
+                    crate::Priority::Balanced => console::Detail::Balanced,
+                    crate::Priority::Latency => console::Detail::Faster,
+                    crate::Priority::Quality => console::Detail::Sharper,
+                };
+                (
+                    console::start_with_detail(sources.console.clone(), detail)?,
+                    None,
+                )
+            }
             Kind::LockPage(desktop) => (console::start(lock_page(&desktop.user)?)?, None),
             Kind::Desktop(desktop) => {
                 let (socket, child) = start_helper(sources, &desktop.user, view)?;
@@ -140,6 +151,8 @@ impl Screen {
             }
         };
         let (commands, to_write) = threads::channel();
+        let commands = Arc::new(commands);
+        frames.select(source, Arc::downgrade(&commands));
         let mut writer = socket.try_clone()?;
         thread::spawn(move || {
             for command in to_write {
@@ -182,7 +195,7 @@ fn forward(
     mut socket: UnixStream,
     source: u32,
     events: &mpsc::Sender<Option<Event>>,
-    frames: &mpsc::Sender<Shown>,
+    frames: &Feed,
 ) {
     let mut codec = Codec::default();
     loop {
@@ -195,7 +208,7 @@ fn forward(
                 let _ = events.blocking_send(Some(event));
             }
             Ok(Some(FromSource::Frame(frame))) => {
-                let _ = frames.blocking_send(Shown {
+                frames.push(Shown {
                     source,
                     codec,
                     frame,
@@ -310,6 +323,32 @@ fn start_helper(sources: &Sources, user: &User, view: &View) -> io::Result<(Unix
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_slow_video_sender_cannot_block_clipboard_events() {
+        let (mut helper, socket) = UnixStream::pair().unwrap();
+        let (events, mut received) = mpsc::channel(2);
+        let (feed, _held) = crate::video::channel(crate::Priority::Balanced);
+        let reader = thread::spawn(move || forward(socket, 0, &events, &feed));
+        for at in 0..10 {
+            source::write_frame(
+                &mut helper,
+                &source::Frame {
+                    keyframe: at == 0,
+                    at,
+                    data: vec![1, 2, 3],
+                },
+            )
+            .unwrap();
+        }
+        let clipboard = Event::Clipboard {
+            text: "still responsive".into(),
+        };
+        source::write_event(&mut helper, &clipboard).unwrap();
+        drop(helper);
+        reader.join().unwrap();
+        assert_eq!(received.try_recv().unwrap(), Some(clipboard));
+    }
+
     /// A stand-in for the desktop helper: a shell that speaks the wire format on descriptor 3.
     fn helper(name: &str, script: &str) -> Sources {
         use std::os::unix::fs::PermissionsExt;
@@ -353,7 +392,7 @@ echo "$got" > "$0.got"
     async fn the_helper_is_started_told_and_stopped() {
         let sources = helper("good", GOOD);
         let (events, mut said) = mpsc::channel(8);
-        let (frames, mut shown) = mpsc::channel(8);
+        let (frames, mut shown) = crate::video::channel(crate::Priority::Balanced);
         let view = View::Monitor("DP-1".into());
         let desktop = Kind::Desktop(me(false));
         let screen = Screen::start(&sources, &desktop, &view, 1, events, frames).unwrap();
@@ -367,7 +406,10 @@ echo "$got" > "$0.got"
                 encoder: String::new()
             })
         );
-        let Shown { source, frame, .. } = shown.recv().await.unwrap();
+        let Some(crate::video::Next::Frame(Shown { source, frame, .. })) = shown.next().await
+        else {
+            panic!("no initial frame")
+        };
         assert_eq!(source, 1);
         assert_eq!(
             (frame.keyframe, frame.at, frame.data),
@@ -400,7 +442,7 @@ echo "$got" > "$0.got"
     async fn a_helper_that_dies_is_noticed() {
         let sources = helper("dead", "exit 1");
         let (events, mut said) = mpsc::channel(8);
-        let (frames, _shown) = mpsc::channel(8);
+        let (frames, _shown) = crate::video::channel(crate::Priority::Balanced);
         let desktop = Kind::Desktop(me(false));
         let screen = Screen::start(&sources, &desktop, &View::Primary, 1, events, frames).unwrap();
         assert_eq!(said.recv().await, Some(None));

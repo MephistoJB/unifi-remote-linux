@@ -129,5 +129,5 @@ GNOME does not say whether the person or the viewer moved the mouse, so a viewer
 
 - One shortcut in the viewer steps through the monitors one at a time and then all of them side by side in one picture. The service acts on it and the desktop never sees it.
 - A setting names what a session starts with: the primary monitor, a named one, or all of them. It also serves a viewer that only watches, whose keys may not arrive.
-- The combined picture is one GNOME recording of the area that covers the monitors, scaled to fit 3840x2160. The pointer lands where it is seen on every monitor, at each monitor's own scale.
+- The combined picture is one GNOME recording of the area that covers the monitors, scaled to fit the viewer. The usual limit is 3840x2160. [Compatible ultrawide sessions](desktop.md#streaming-priorities-and-recovery) can reach 5120x1440. The pointer lands where it is seen on every monitor, at each monitor's own scale.
 - A separate window for each monitor is left out: Site Manager's page plays one video track.

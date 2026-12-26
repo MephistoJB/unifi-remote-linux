@@ -17,7 +17,7 @@ use gstreamer as gst;
 use input::Input;
 use monitors::Shot;
 use mutter::{Bus, Fault, Session, Signal};
-use pace::{Turns, fit};
+use pace::{Turns, Viewport};
 use signal_hook::consts::{SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 use source::{Codec, Command, Event, Frame, View};
@@ -330,7 +330,7 @@ struct Desktop<'a> {
     choice: Choice,
     failures: Vec<String>,
     target: (u32, u32),
-    viewport: Option<(u32, u32)>,
+    viewport: Viewport,
     resize_at: Option<Instant>,
     look_at_monitors: Option<Instant>,
     turns: Turns,
@@ -421,7 +421,7 @@ impl<'a> Desktop<'a> {
             choice: Choice::default(),
             failures: Vec::new(),
             target: FIRST_TARGET,
-            viewport: None,
+            viewport: Viewport::default(),
             resize_at: None,
             look_at_monitors: None,
             turns: Turns::new(FIRST_TARGET),
@@ -516,7 +516,7 @@ impl<'a> Desktop<'a> {
             Msg::CaptureFailed { number, message } if number == self.capture_number => {
                 return self.reopen(&message);
             }
-            Msg::Encoded { number, frame } => self.encoded(number, frame),
+            Msg::Encoded { number, frame } => self.encoded(number, frame)?,
             Msg::EncoderFailed { number, message }
                 if self.encoder.as_ref().is_some_and(|r| r.number == number) =>
             {
@@ -545,8 +545,8 @@ impl<'a> Desktop<'a> {
                     running.encoder.set_target(self.target);
                 }
             }
-            Command::Viewport { size } => {
-                self.viewport = size;
+            Command::Viewport { size, native_wide } => {
+                self.viewport.update(size, self.allowed.codec, native_wide);
                 self.resize_at = Some(Instant::now() + RESIZE_AFTER);
             }
             Command::Keyframe => self.keyframe = true,
@@ -690,7 +690,7 @@ impl<'a> Desktop<'a> {
             // Not yet: keep the size until the window rests.
             self.encoder.as_ref().map(|running| running.encoder.size)
         } else {
-            Some(fit(screen, self.viewport))
+            Some(self.viewport.fit(screen))
         };
         if let Some(running) = &self.encoder
             && (!running.encoder.takes(caps) || size != Some(running.encoder.size))
@@ -708,7 +708,7 @@ impl<'a> Desktop<'a> {
                 return self.use_main_memory();
             };
             self.number += 1;
-            let size = fit(screen, self.viewport);
+            let size = self.viewport.fit(screen);
             let started =
                 Encoder::start(way, caps, size, self.target, self.number, self.to.clone());
             match started {
@@ -725,8 +725,7 @@ impl<'a> Desktop<'a> {
                     return Ok(());
                 }
                 Err(error) => {
-                    self.failures.push(format!("{}: {error}", way.name));
-                    self.choice.failed();
+                    self.reject_size(size, way.name, &error);
                 }
             }
         }
@@ -753,12 +752,24 @@ impl<'a> Desktop<'a> {
         }
     }
 
-    fn encoder_failed(&mut self, message: String) -> Result<(), End> {
-        if let Some(running) = self.encoder.take() {
-            let name = running.encoder.name();
+    fn reject_size(&mut self, size: (u32, u32), name: &str, message: &str) {
+        if self.viewport.retry_narrower(size) {
+            // Retry the same negotiated encoder at the old size, even on a still desktop.
+            // New viewport reports must not keep putting it back into the failed mode.
+            eprintln!(
+                "{name} failed at {}x{}: {message}, retrying at standard width",
+                size.0, size.1
+            );
+        } else {
             eprintln!("{name} failed: {message}");
             self.failures.push(format!("{name}: {message}"));
             self.choice.failed();
+        }
+    }
+
+    fn encoder_failed(&mut self, message: String) -> Result<(), End> {
+        if let Some(running) = self.encoder.take() {
+            self.reject_size(running.encoder.size, running.encoder.name(), &message);
         }
         self.start_encoder()
     }
@@ -784,10 +795,13 @@ impl<'a> Desktop<'a> {
         }
     }
 
-    fn encoded(&mut self, number: u64, frame: Frame) {
+    fn encoded(&mut self, number: u64, frame: Frame) -> Result<(), End> {
         let Some(running) = self.encoder.as_mut().filter(|r| r.number == number) else {
-            return;
+            return Ok(());
         };
+        if running.first_frame && (!frame.keyframe || frame.data.is_empty()) {
+            return self.encoder_failed("encoder did not start with a keyframe".into());
+        }
         running.busy = None;
         if std::mem::take(&mut running.first_frame) {
             running.encoder.report();
@@ -812,6 +826,7 @@ impl<'a> Desktop<'a> {
             self.out.event(Event::Clipboard { text });
         }
         self.out.frame(frame);
+        Ok(())
     }
 }
 

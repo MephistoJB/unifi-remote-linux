@@ -279,6 +279,12 @@ impl Shown {
                 let Some(widget) = self.widget.downcast_ref::<adw::ComboRow>() else {
                     return;
                 };
+                // A ComboRow normally puts its selection in the subtitle. Give
+                // that space to help text when present and keep the choice beside it.
+                widget.set_use_subtitle(row.text.is_empty());
+                if !row.text.is_empty() {
+                    widget.set_subtitle(&row.text);
+                }
                 let texts: Vec<_> = from.iter().map(|(text, _)| text.as_str()).collect();
                 if !lists(widget, &texts) {
                     // A new list begins with its first entry, which nobody chose.

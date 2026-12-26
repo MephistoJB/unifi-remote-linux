@@ -102,6 +102,12 @@ class Viewer {
         this.offer = message.sdp;
         await this.pc.setRemoteDescription({ type: 'offer', sdp: message.sdp.replace(/^a=x-ui-access.*\r\n/m, '') });
         const answer = await this.pc.createAnswer();
+        // Exercise both sides of the agent's format check independently of this
+        // machine's default AV1 decoder advertisement. Only the test viewer does this.
+        if (this.options.av1Level != null) {
+          answer.sdp = answer.sdp.replace(/^(a=fmtp:99 [^\r\n]*?level-idx=)\d+/m,
+            (_, prefix) => prefix + this.options.av1Level);
+        }
         await this.pc.setLocalDescription(answer);
         this.relay({ type: 'answer', sdp: await this.sign(answer.sdp) });
         break;

@@ -38,11 +38,16 @@ Open "Unofficial UniFi Remote" from the app menu. It sets the computer up, shows
 
 With several monitors, Ctrl+Alt+Shift+D in the viewer goes from one to the next and then to all of them. If your computer keeps those keys to itself, add them in Site Manager's viewer under Settings, Virtual Keyboard, Shortcuts.
 
+Under Remote Desktop, set Streaming priority to Balanced, Lower latency, or Higher quality. The next connection uses your choice. Lower latency favors rapid updates while typing or dragging. Higher quality spends more of the available bandwidth on each picture.
+
+For a 5120×1440 desktop, choose HEVC or AV1 under Preferred codec, select all monitors and expand the viewer to full size. The encoder and viewer both need to support that width. Automatic uses H.264 and fits a 32:9 desktop into 3840×1080. [How the agent chooses a size and recovers from congestion](docs/desktop.md#streaming-priorities-and-recovery).
+
 ## Commands
 
     sudo unifi-remote setup             # change what is set up
     unifi-remote status
     sudo unifi-remote monitor all       # start with every monitor
+    sudo unifi-remote tune --priority quality
     unifi-remote login                  # sign in to a site with an invitation or organization name
     unifi-remote vpn connect            # add --split for several places at once
     unifi-remote wifi join

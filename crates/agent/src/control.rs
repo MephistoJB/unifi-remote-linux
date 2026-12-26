@@ -4,7 +4,7 @@
 use crate::{
     codec::CodecChoice,
     service::{Order, Service, Status},
-    store::SourceChoice,
+    store::{Priority, SourceChoice},
 };
 use connect::caller::{Caller, MANAGE, Refusal};
 use proto::{Secret, access::AccessKey, strict};
@@ -70,6 +70,8 @@ pub enum Request {
     /// Changes what is given and leaves the rest.
     #[serde(rename_all = "camelCase")]
     Tune {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        priority: Option<Priority>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         codec: Option<CodecChoice>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -285,6 +287,7 @@ async fn carry_out(service: &Arc<Service>, request: Request) -> Result<Answer, R
             service.change(|settings| settings.max_bitrate = bits)?;
         }
         Request::Tune {
+            priority,
             codec,
             format_line,
             pacing,
@@ -293,6 +296,7 @@ async fn carry_out(service: &Arc<Service>, request: Request) -> Result<Answer, R
             relay_grace,
         } => service.change(|settings| {
             let set = &mut settings.performance;
+            set.priority = priority.unwrap_or(set.priority);
             set.codec = codec.unwrap_or(set.codec);
             set.format_line = format_line.unwrap_or(set.format_line);
             set.pacing = pacing.unwrap_or(set.pacing);
@@ -321,6 +325,34 @@ async fn may(caller: &Caller, request: &Request) -> Result<(), Refusal> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn tune_can_set_the_priority_without_other_options() {
+        let old = r#"{"command":"tune","pacing":true}"#;
+        assert!(matches!(
+            strict::parse::<Request>(old).unwrap(),
+            Request::Tune {
+                priority: None,
+                pacing: Some(true),
+                ..
+            }
+        ));
+
+        let request = r#"{"command":"tune","priority":"quality"}"#;
+        let parsed = strict::parse::<Request>(request).unwrap();
+        assert!(matches!(
+            parsed,
+            Request::Tune {
+                priority: Some(Priority::Quality),
+                pacing: None,
+                ..
+            }
+        ));
+        assert_eq!(serde_json::to_string(&parsed).unwrap(), request);
+        assert!(!parsed.only_looks());
+        assert_eq!(parsed.action(), MANAGE);
+        assert!(strict::parse::<Request>(r#"{"command":"tune","priority":"fast"}"#).is_err());
+    }
 
     #[test]
     fn requests_read_as_documented() {

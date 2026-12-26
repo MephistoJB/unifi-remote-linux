@@ -146,6 +146,10 @@ pub fn describe(status: &Status) -> String {
         "Viewers: {}.",
         mode_words(status.settings.view_only)
     ));
+    lines.push(format!(
+        "Streaming priority: {}.",
+        status.settings.performance.priority.label()
+    ));
     if let Some(most) = status.settings.max_bitrate {
         lines.push(format!("Video: at most {} Mb/s.", f64::from(most) / 1e6));
     }

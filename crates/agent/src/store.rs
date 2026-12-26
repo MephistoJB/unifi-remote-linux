@@ -60,14 +60,35 @@ pub struct Settings {
     pub performance: Performance,
 }
 
-/// What can make a connection faster. Each can be turned off, and compared with and without.
+/// How to trade response time against picture detail.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "camelCase")]
+pub enum Priority {
+    #[default]
+    Balanced,
+    Latency,
+    Quality,
+}
+
+impl Priority {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Balanced => "Balanced",
+            Self::Latency => "Lower latency",
+            Self::Quality => "Higher quality",
+        }
+    }
+}
+
+/// The streaming preference and advanced connection settings.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Performance {
+    pub priority: Priority,
     pub codec: CodecChoice,
     /// Describes H.264 in the offer with an `fmtp` line. The vendor's agents leave it out.
     pub format_line: bool,
-    /// Lets a large frame leave over a moment instead of all at once.
+    /// Forces pacing even when the connection looks fast enough for bursts.
     pub pacing: bool,
     /// Asks the viewer's browser to show frames at once instead of smoothing them.
     pub playout_delay: bool,
@@ -77,11 +98,19 @@ pub struct Performance {
     pub relay_grace: u32,
 }
 
+impl Performance {
+    /// A latency preference opts into the playout hint only when negotiated.
+    pub fn immediate(&self) -> bool {
+        self.playout_delay || self.priority == Priority::Latency
+    }
+}
+
 impl Default for Performance {
     /// What changes the offer or the relay's view stays off until a session with Site Manager has
-    /// shown that it does no harm, and pacing because it slows large frames on a fast network.
+    /// shown that it does no harm. The connection itself determines pacing by default.
     fn default() -> Self {
         Self {
+            priority: Priority::default(),
             codec: CodecChoice::Auto,
             format_line: true,
             pacing: false,
@@ -193,6 +222,33 @@ fn damaged(name: &str, why: impl std::fmt::Display) -> io::Error {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn the_priority_defaults_to_balanced_in_existing_settings() {
+        let settings: Settings = serde_json::from_value(serde_json::json!({
+            "performance": {"codec": "av1", "pacing": true, "relayGrace": 30}
+        }))
+        .unwrap();
+        assert_eq!(settings.performance.priority, Priority::Balanced);
+        assert_eq!(settings.performance.codec, CodecChoice::Av1);
+        assert!(settings.performance.pacing);
+        assert_eq!(settings.performance.relay_grace, 30);
+
+        for (name, priority) in [
+            ("balanced", Priority::Balanced),
+            ("latency", Priority::Latency),
+            ("quality", Priority::Quality),
+        ] {
+            let mut settings = settings.clone();
+            settings.performance.priority = priority;
+            let written = serde_json::to_value(&settings).unwrap();
+            assert_eq!(written["performance"]["priority"], name);
+            assert_eq!(
+                serde_json::from_value::<Settings>(written).unwrap(),
+                settings
+            );
+        }
+    }
 
     #[test]
     fn what_is_kept_comes_back_and_only_the_owner_reads_it() {

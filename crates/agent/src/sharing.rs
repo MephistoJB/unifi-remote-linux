@@ -279,7 +279,10 @@ impl Here {
             user,
             locked: false,
         });
-        let ((events, mut said), (frames, _)) = (mpsc::channel(8), mpsc::channel(1));
+        let ((events, mut said), (frames, _)) = (
+            mpsc::channel(8),
+            crate::video::channel(crate::Priority::Balanced),
+        );
         let screen = screen::Screen::start(&self.sources, &kind, &View::Primary, 0, events, frames);
         let screen = match screen {
             Ok(screen) => screen,

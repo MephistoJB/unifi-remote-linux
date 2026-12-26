@@ -60,21 +60,22 @@ The service reads the caller's user from the socket.
 | `{"command": "monitor", "monitor": "primary"}` | what a session with the desktop starts with: `primary`, `all` for every monitor in one picture, or a monitor's connector, such as `DP-1`. A connector that is not there means the primary. Ctrl+Alt+Shift+D in the viewer's window goes on to the next one, for that session only, also for a viewer that only watches | |
 | `{"command": "viewOnly", "on": true}` | whether a viewer may only watch. Counts at once, also for a session that is open. One that began as watching may have to connect again before Site Manager sends its input | |
 | `{"command": "maxBitrate", "bits": 2000000}` | the most video to send, in bits per second and at least 100000, whatever the viewer asks for; without `bits` there is no limit. Counts at once | |
-| `{"command": "tune", ...}` | what can make the connection faster, below; only what is given changes | |
+| `{"command": "tune", "priority": "latency"}` | sets the streaming priority. The advanced settings below can also be given. Each request changes only the properties it includes | |
 | `{"command": "stop"}` | ends the session and refuses new ones for five minutes | |
 | `{"command": "close"}` | ends the session and refuses new ones until `open`, also after a restart | |
 | `{"command": "open"}` | lifts `stop` and `close` | |
 
 `source`, `monitor`, `tune` and the password count from the next session, except `relayGrace`, which counts at once.
 
-`tune` takes any of these:
+The following properties are available on `tune`. Use `unifi-remote tune --priority balanced` to choose the default from the command line.
 
 | Property | Meaning |
 |---|---|
+| `priority` | `balanced` adapts to the viewer and connection, `latency` favors quicker updates, and `quality` favors picture detail and may send fewer frames per second. Existing settings default to `balanced` |
 | `codec` | the video codec to offer beside plain H.264: `auto`, `h264`, `h265` or `av1`. `auto` offers plain H.264 only, for now |
 | `formatLine` | whether the offer describes H.264 with an `fmtp` line. UniFi's own agents leave it out |
-| `pacing` | whether a large frame leaves over a moment instead of all at once |
-| `playoutDelay` | whether to ask the browser to show frames without smoothing them |
+| `pacing` | force pacing even on fast local connections. With this off the agent still spaces packets on links with an initial round trip of 20 ms or more or after excessive retransmission requests |
+| `playoutDelay` | ask the browser to show frames without smoothing. Lower latency also requests this when the viewer supports it |
 | `arrivalEstimate` | whether to follow the bandwidth that packet arrival times show, when the browser reports them |
 | `relayGrace` | for how many seconds, up to 300, a session goes on when only UniFi's relay is lost: 120 unless changed, 0 to end it at once as UniFi's own agents do |
 
@@ -89,7 +90,7 @@ When Site Manager asked for a connection password and none is set, `pair` answer
 ```json
 {"version": "0.1.0", "connection": "online", "deviceId": "aa:bb:cc:dd:ee:ff", "password": true,
  "source": "auto", "monitor": "primary", "viewOnly": false, "maxBitrate": null, "closed": false,
- "performance": {"codec": "auto", "formatLine": true, "pacing": false, "playoutDelay": false, "arrivalEstimate": false, "relayGrace": 120},
+ "performance": {"priority": "balanced", "codec": "auto", "formatLine": true, "pacing": false, "playoutDelay": false, "arrivalEstimate": false, "relayGrace": 120},
  "session": {"viewer": "Ada", "address": "192.0.2.7", "source": "console", "since": 1797900000}}
 ```
 
@@ -100,7 +101,7 @@ When Site Manager asked for a connection password and none is set, `pair` answer
 | `deviceId` | the name UniFi knows this computer by. Missing while unpaired |
 | `password` | whether a connection password is set |
 | `source`, `monitor`, `viewOnly`, `maxBitrate`, `closed` | the settings above. `maxBitrate` is missing or `null` without a limit |
-| `performance` | what `tune` sets |
+| `performance` | the saved priority and advanced settings from `tune` |
 | `stoppedUntil` | until when `stop` keeps viewers out, in seconds since 1970. Missing otherwise |
 | `session` | who is connected, from where when UniFi said so, what they see (`console` or `desktop`), and since when. Missing when nobody is |
 

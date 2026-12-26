@@ -161,6 +161,7 @@ fn the_terminal_follows_the_window() {
     assert!(viewer.until(|v| v.frames > 0));
     viewer.send(Command::Viewport {
         size: Some((641, 401)),
+        native_wide: false,
     });
     assert!(viewer.until(|v| v.size == (640, 400) && v.middle(235)));
     assert!(viewer.events.contains(&Event::Resized {

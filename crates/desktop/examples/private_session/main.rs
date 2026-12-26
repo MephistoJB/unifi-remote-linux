@@ -83,6 +83,7 @@ fn find(name: &str) -> Test {
         "buttons" => buttons,
         "clipboard" => clipboard,
         "viewport" => viewport,
+        "ultrawide" => ultrawide,
         "release" => release,
         "killed" => killed,
         "terminated" => terminated,
@@ -1062,6 +1063,60 @@ fn clipboard(setup: &Setup, window: &mut Window) -> Outcome {
     Ok(format!("both ways, up to {} bytes", long.len()))
 }
 
+/// Two 2560x1440 monitors. Verify the legacy size first, then ask for a wide
+/// picture. H.264 must never go past 3840, even when a service asks it to.
+fn ultrawide(setup: &Setup, _: &mut Window) -> Outcome {
+    let setup = Setup {
+        helper: setup.helper.clone(),
+        codec: setup.codec,
+        encoder: setup.encoder.clone(),
+        monitor: Some("all".into()),
+    };
+    lay_out(&BESIDE)?;
+    put_window(0);
+    let mut helper = Helper::start(&setup)?;
+    check(helper.size == (3840, 1080), || {
+        format!("unexpected initial size {:?}", helper.size)
+    })?;
+    let wide = matches!(setup.codec, Codec::Av1 | Codec::H265);
+    // Start small to force a new keyframe for either codec, then grow again.
+    for (size, expected) in [
+        (Some((2560, 720)), (2560, 720)),
+        (
+            Some(source::WIDE),
+            if wide { source::WIDE } else { (3840, 1080) },
+        ),
+        (Some((1920, 540)), (1920, 540)),
+    ] {
+        helper.send(&Command::Viewport {
+            size,
+            native_wide: true,
+        });
+        let resized = helper.event(Duration::from_secs(6))?;
+        let Event::Resized { width, height } = resized else {
+            return Err(format!("{resized:?} instead of a new size"));
+        };
+        check((width, height) == expected, || {
+            format!("got {width}x{height}, expected {expected:?}")
+        })?;
+        helper.decoder = Decoder::new(setup.codec)?;
+        let frames = helper.watch(Duration::from_millis(750))?;
+        let first = frames.first().ok_or("no frame after resize")?;
+        check(
+            first.frame.keyframe
+                && complete(setup.codec, &first.frame.data)
+                && (first.picture.width as u32, first.picture.height as u32) == expected,
+            || format!("no independent {expected:?} picture after resize"),
+        )?;
+    }
+    let result = format!(
+        "{} negotiated width, resized and decoded",
+        if wide { 5120 } else { 3840 }
+    );
+    helper.stop()?;
+    Ok(result)
+}
+
 fn viewport(setup: &Setup, _: &mut Window) -> Outcome {
     let mut helper = Helper::start(setup)?;
     let full = helper.size;
@@ -1072,7 +1127,10 @@ fn viewport(setup: &Setup, _: &mut Window) -> Outcome {
         // A window dragged through many sizes ends in one change.
         for step in 0..10 {
             let size = size.map(|(width, height)| (width + 10 * (9 - step), height));
-            helper.send(&Command::Viewport { size });
+            helper.send(&Command::Viewport {
+                size,
+                native_wide: false,
+            });
             std::thread::sleep(Duration::from_millis(10));
         }
         let asked = Instant::now();

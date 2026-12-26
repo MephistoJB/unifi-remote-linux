@@ -17,6 +17,10 @@ pub use view::View;
 /// The largest message either side accepts: a keyframe of a large desktop fits well inside.
 pub const MAX_MESSAGE: usize = 16 * 1024 * 1024;
 
+/// The picture and bitrate ceiling of the ultrawide mode (HEVC or AV1 main tier, level 5.1).
+pub const WIDE: (u32, u32) = (5120, 1440);
+pub const WIDE_BITRATE: u32 = 40_000_000;
+
 /// A picture that stands still goes out again this often, as a frame that changes nothing. Site Manager's
 /// page takes a pause of a few seconds for a lost connection, and after 20 it leaves and connects anew
 /// (seen 2026-12-22). The vendor's agent never pauses for longer than this.
@@ -71,6 +75,9 @@ pub enum Command {
     /// The viewer's window in pixels, or `None` when unknown.
     Viewport {
         size: Option<(u32, u32)>,
+        /// The selected video format at both ends permits an ultrawide desktop.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        native_wide: bool,
     },
     /// Send a keyframe as soon as possible.
     Keyframe,
@@ -299,6 +306,26 @@ mod tests {
         write_command(&mut wire, &key).unwrap();
         assert_eq!(read_command(&mut wire.as_slice()).unwrap(), Some(key));
         assert!(read_from_source(&mut wire.as_slice()).is_err());
+    }
+
+    #[test]
+    fn an_older_service_never_opts_in_to_a_wider_picture() {
+        let old = r#"{"type":"viewport","size":[5120,1440]}"#;
+        let viewport = serde_json::from_str::<Command>(old).unwrap();
+        assert_eq!(
+            viewport,
+            Command::Viewport {
+                size: Some((5120, 1440)),
+                native_wide: false
+            }
+        );
+        assert_eq!(serde_json::to_string(&viewport).unwrap(), old);
+        let wide = Command::Viewport {
+            size: Some((5120, 1440)),
+            native_wide: true,
+        };
+        let wire = serde_json::to_string(&wide).unwrap();
+        assert_eq!(serde_json::from_str::<Command>(&wire).unwrap(), wide);
     }
 
     #[test]

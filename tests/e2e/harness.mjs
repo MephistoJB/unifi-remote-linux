@@ -137,7 +137,9 @@ export const marker = i => i % 2 ? [4, [90, 156, 232]] : [1, [224, 90, 90]];
 
 /// Start on green, then have each key select its own colour without echo or Enter.
 export async function keyLatencies(page, count, interval) {
-  const loop = `for ((i=0; i<${count}; i++)); do read -rsn1 c; printf '\\e[H\\e[4%sm    \\e[0m' "$c"; done`;
+  // A delayed key-up may repeat a digit. Keep listening until the explicit
+  // terminator so repeats cannot consume a later trial or escape to the shell.
+  const loop = `while read -rsn1 c && [[ $c != q ]]; do printf '\\e[H\\e[4%sm    \\e[0m' "$c"; done`;
   await type(page, `clear; printf '\\e[42m    \\e[0m'; ${loop}\n`);
   await sees(page, [108, 191, 95], { x: 0.002, y: 0.004 });
   const rounds = [];
@@ -145,6 +147,7 @@ export async function keyLatencies(page, count, interval) {
     rounds.push(await page.evaluate(([digit, rgb]) => viewer.latency(() => viewer.press('Digit' + digit), rgb), marker(i)));
     await sleep(interval);
   }
+  await type(page, 'q');
   return rounds;
 }
 

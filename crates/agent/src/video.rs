@@ -1,10 +1,14 @@
 //! Frames as RTP packets.
 
+mod queue;
+
 use crate::{
     codec::{CLOCK, payloader},
     screen::Shown,
 };
 use bytes::Bytes;
+pub(crate) use queue::Next;
+pub use queue::{Feed, Frames, channel};
 use rtc::rtp::{
     Packet,
     extension::{HeaderExtension, playout_delay_extension::PlayoutDelayExtension},
@@ -20,7 +24,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::{mpsc, watch},
+    sync::watch,
     time::{Instant, sleep_until, timeout},
 };
 use webrtc::{
@@ -29,7 +33,7 @@ use webrtc::{
 };
 
 /// The largest payload of a packet.
-const FRAGMENT: usize = 1200;
+pub(super) const FRAGMENT: usize = 1200;
 /// Packets sent together when a frame is spread out.
 const BUNCH: usize = 4;
 /// The last packet goes out again after these pauses. A viewer notices a missing packet only when
@@ -45,6 +49,8 @@ const WAITED: Duration = Duration::from_millis(2500);
 pub struct Delivery {
     last: Mutex<Option<LastFrame>>,
     frames: AtomicU64,
+    /// The most recent independent picture started, plus one (zero means none).
+    key_stamp: AtomicU64,
 }
 
 #[derive(Debug)]
@@ -64,6 +70,18 @@ impl Delivery {
 
     fn sending(&self) {
         *self.lock() = None;
+    }
+
+    fn key_started(&self, timestamp: u32) {
+        self.key_stamp
+            .store(u64::from(timestamp) + 1, Ordering::Relaxed);
+    }
+
+    /// A retransmission after a newer keyframe would only hold up the new picture.
+    /// The timestamps wrap but the retransmit buffer spans far less than half a clock.
+    pub fn superseded(&self, timestamp: u32) -> bool {
+        let stamp = self.key_stamp.load(Ordering::Relaxed);
+        stamp != 0 && (timestamp.wrapping_sub((stamp - 1) as u32) as i32) < 0
     }
 
     /// How many frames have gone out.
@@ -123,13 +141,13 @@ impl Stream {
 /// The most bits a second a frame leaves at. `None` sends its packets at once.
 pub type Pace = watch::Receiver<Option<u32>>;
 
-pub async fn send(stream: Stream, mut frames: mpsc::Receiver<Shown>, pace: Pace) -> Result<()> {
+pub async fn send(stream: Stream, mut frames: Frames, pace: Pace) -> Result<()> {
     let mut packets = Packets::new(&stream);
     let mut reminders = REMIND.iter();
     let mut last = None;
     loop {
         let shown = match (&last, reminders.as_slice().first()) {
-            (Some(packet), Some(pause)) => match timeout(*pause, frames.recv()).await {
+            (Some(packet), Some(pause)) => match timeout(*pause, frames.next()).await {
                 Ok(shown) => shown,
                 Err(_) => {
                     reminders.next();
@@ -137,10 +155,16 @@ pub async fn send(stream: Stream, mut frames: mpsc::Receiver<Shown>, pace: Pace)
                     continue;
                 }
             },
-            _ => frames.recv().await,
+            _ => frames.next().await,
         };
-        let Some(shown) = shown else {
-            return Ok(());
+        let shown = match shown {
+            None => return Ok(()),
+            Some(Next::Reset) => {
+                last = None;
+                stream.delivery.sending();
+                continue;
+            }
+            Some(Next::Frame(shown)) => shown,
         };
         let batch = packets.of(&shown)?;
         if batch.is_empty() {
@@ -148,12 +172,11 @@ pub async fn send(stream: Stream, mut frames: mpsc::Receiver<Shown>, pace: Pace)
         }
         last = batch.last().cloned();
         reminders = REMIND.iter();
-        let bits = *pace.borrow();
-        let over = bits.map(|bits| {
-            Duration::from_secs_f64(shown.frame.data.len() as f64 * 8.0 / f64::from(bits.max(1)))
-        });
         stream.delivery.sending();
-        leave(&stream, batch, over).await?;
+        if shown.frame.keyframe {
+            stream.delivery.key_started(batch[0].header.timestamp);
+        }
+        leave(&stream, batch, &pace).await?;
         if let Some(packet) = &last {
             let number = packet.header.sequence_number;
             stream.delivery.sent(number, Instant::now());
@@ -161,17 +184,22 @@ pub async fn send(stream: Stream, mut frames: mpsc::Receiver<Shown>, pace: Pace)
     }
 }
 
-async fn leave(stream: &Stream, batch: Vec<Packet>, over: Option<Duration>) -> Result<()> {
-    let started = Instant::now();
-    let count = batch.len();
+async fn leave(stream: &Stream, batch: Vec<Packet>, pace: &Pace) -> Result<()> {
+    let mut due = Instant::now();
+    let mut bytes = 0;
     for (i, packet) in batch.into_iter().enumerate() {
-        if let Some(over) = over
-            && i > 0
-            && i % BUNCH == 0
-        {
-            // Aimed at a moment and not a pause, so that late wake-ups do not add up.
-            sleep_until(started + over.mul_f64(i as f64 / count as f64)).await;
+        if i > 0 && i % BUNCH == 0 {
+            // Recheck the link during a large frame. Use deadlines so late wake-ups
+            // do not accumulate, but never repay a long stall with a burst.
+            let bits = *pace.borrow();
+            if let Some(bits) = bits {
+                let cost = Duration::from_secs_f64(bytes as f64 * 8.0 / f64::from(bits.max(1)));
+                due = (due + cost).max(Instant::now());
+                sleep_until(due).await;
+            }
+            bytes = 0;
         }
+        bytes += packet.payload.len();
         stream.write(packet).await?;
     }
     Ok(())
@@ -297,7 +325,7 @@ mod tests {
         })
     }
 
-    fn shown(source: u32, keyframe: bool, at: u64) -> Shown {
+    pub(super) fn shown(source: u32, keyframe: bool, at: u64) -> Shown {
         let mut data = vec![0, 0, 0, 1, 0x65];
         data.resize(5000, 7);
         Shown {
@@ -305,6 +333,48 @@ mod tests {
             codec: Codec::H264,
             frame: Frame { keyframe, at, data },
         }
+    }
+
+    #[test]
+    fn only_repair_packets_before_the_latest_keyframe_are_obsolete_even_across_wrap() {
+        let delivery = Delivery::default();
+        assert!(!delivery.superseded(u32::MAX));
+        delivery.key_started(u32::MAX);
+        assert!(delivery.superseded(u32::MAX - 1));
+        assert!(!delivery.superseded(u32::MAX));
+        assert!(!delivery.superseded(0));
+        delivery.key_started(0);
+        assert!(delivery.superseded(u32::MAX));
+        assert!(!delivery.superseded(0));
+        assert!(!delivery.superseded(1));
+    }
+
+    #[tokio::test]
+    async fn dropping_a_chain_does_not_leave_holes_in_the_rtp_sequence() {
+        let mut packetizer = packets();
+        let (feed, mut frames) = channel(crate::Priority::Balanced);
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let commands = Arc::new(tx);
+        feed.select(1, Arc::downgrade(&commands));
+        let first = packetizer.of(&shown(1, true, 0)).unwrap();
+        for at in 1..=3 {
+            feed.push(shown(1, false, at * 10_000));
+        }
+        feed.push(shown(1, true, 50_000));
+        assert!(matches!(frames.next().await, Some(Next::Reset)));
+        let Some(Next::Frame(next)) = frames.next().await else {
+            panic!("missing recovery picture")
+        };
+        assert!(next.frame.keyframe);
+        let recovered = packetizer.of(&next).unwrap();
+        let before = &first.last().unwrap().header;
+        let after = &recovered[0].header;
+        assert_eq!(
+            after.sequence_number,
+            before.sequence_number.wrapping_add(1)
+        );
+        assert_eq!(after.timestamp.wrapping_sub(before.timestamp), 4500);
+        assert!(recovered.last().unwrap().header.marker);
     }
 
     #[test]

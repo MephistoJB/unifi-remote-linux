@@ -4,7 +4,8 @@ use crate::model::{Act, Button, Group, Page, Row, Seen, Weight};
 use gtk::glib::DateTime;
 use source::View;
 use unifi_remote_agent::{
-    Connection, Request, SessionStatus, SourceChoice, Status, monitor_words, words,
+    CodecChoice, Connection, Priority, Request, SessionStatus, SourceChoice, Status, monitor_words,
+    words,
 };
 
 /// What the page needs to know besides the service's status.
@@ -194,6 +195,17 @@ fn shown(status: &Status, around: &Around) -> Group {
         "A change counts from the next connection.",
     )
     .row(Row::new("source", "Screen", "").choice(sources.into(), now.unwrap_or(0)));
+    let tune = |priority, codec| {
+        Act::Remote(Request::Tune {
+            priority,
+            codec,
+            format_line: None,
+            pacing: None,
+            playout_delay: None,
+            arrival_estimate: None,
+            relay_grace: None,
+        })
+    };
     if settings.source != SourceChoice::Console {
         let all = monitors(&around.monitors, &settings.monitor);
         let now = all.iter().position(|(_, one)| *one == settings.monitor);
@@ -201,6 +213,16 @@ fn shown(status: &Status, around: &Around) -> Group {
             let act = Act::Remote(Request::Monitor { monitor });
             (text, act)
         });
+        let codecs = [
+            ("Automatic", CodecChoice::Auto),
+            ("H.264 High", CodecChoice::H264),
+            ("HEVC", CodecChoice::H265),
+            ("AV1", CodecChoice::Av1),
+        ];
+        let current = codecs
+            .iter()
+            .position(|(_, codec)| *codec == settings.performance.codec);
+        let choices = codecs.map(|(label, codec)| (label.to_owned(), tune(None, Some(codec))));
         group = group
             .row(
                 Row::new("monitor", "The desktop starts with", "")
@@ -210,10 +232,28 @@ fn shown(status: &Status, around: &Around) -> Group {
                 "keys",
                 "Several monitors",
                 format!("{} {SAVED_KEYS}", words::NEXT_MONITOR),
-            ));
+            ))
+            .row(Row::new("codec", "Preferred codec",
+                "HEVC and AV1 allow up to 5120 × 1440 on supported viewers. Automatic uses H.264.")
+                .choice(choices.into(), current.unwrap_or(0)));
     }
+    let priorities = [Priority::Balanced, Priority::Latency, Priority::Quality];
+    let selected = priorities
+        .iter()
+        .position(|priority| *priority == settings.performance.priority);
+    let choices =
+        priorities.map(|priority| (priority.label().to_owned(), tune(Some(priority), None)));
     let (limits, now) = limits(settings.max_bitrate);
-    group.row(Row::new("limit", "Most video to send", "").choice(limits, now))
+    group
+        .row(
+            Row::new(
+                "priority",
+                "Streaming priority",
+                "Choose faster updates or more detail per frame.",
+            )
+            .choice(choices.into(), selected.unwrap_or(0)),
+        )
+        .row(Row::new("limit", "Most video to send", "").choice(limits, now))
 }
 
 /// What a session can start with: the two that always work, the monitors there are, and the one
@@ -389,6 +429,60 @@ mod tests {
             row(&status(json!({})), &around, "session")
                 .buttons
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_desktop_codec_can_change_without_resetting_the_priority() {
+        let around = Around::default();
+        let saved = status(json!({"performance": {"codec": "av1", "priority": "quality"}}));
+        let codec = row(&saved, &around, "codec");
+        assert_eq!(
+            chosen(&codec),
+            (vec!["Automatic", "H.264 High", "HEVC", "AV1"], 3)
+        );
+        let Control::Choice { from, .. } = codec.control else {
+            panic!("missing codec choice")
+        };
+        let Act::Remote(change) = &from[2].1 else {
+            panic!("missing remote command")
+        };
+        assert_eq!(
+            serde_json::to_value(change).unwrap(),
+            json!({"command": "tune", "codec": "h265"})
+        );
+        let Page::Groups(groups) = page(&status(json!({"source": "console"})), &around) else {
+            panic!("empty page")
+        };
+        assert!(
+            !groups
+                .iter()
+                .flat_map(|g| &g.rows)
+                .any(|row| row.key == "codec")
+        );
+    }
+
+    #[test]
+    fn streaming_priority_shows_the_saved_choice_and_sends_only_that_setting() {
+        let around = Around::default();
+        let default = row(&status(json!({})), &around, "priority");
+        assert_eq!(
+            chosen(&default),
+            (vec!["Balanced", "Lower latency", "Higher quality"], 0)
+        );
+
+        let saved = status(json!({"performance": {"priority": "quality", "pacing": true}}));
+        let priority = row(&saved, &around, "priority");
+        assert_eq!(chosen(&priority).1, 2);
+        let Control::Choice { from, .. } = priority.control else {
+            panic!("expected a streaming priority choice");
+        };
+        let Act::Remote(request) = &from[1].1 else {
+            panic!("expected a Remote Desktop request");
+        };
+        assert_eq!(
+            serde_json::to_value(request).unwrap(),
+            json!({"command": "tune", "priority": "latency"})
         );
     }
 

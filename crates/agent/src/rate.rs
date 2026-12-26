@@ -1,5 +1,6 @@
 //! How much video to send: raised while the network is calm, lowered when it shows trouble.
 
+use crate::store::Priority;
 use std::{collections::VecDeque, time::Duration};
 use tokio::time::Instant;
 
@@ -18,6 +19,8 @@ const REMEMBERED: Duration = Duration::from_secs(60);
 const TROUBLE: Duration = Duration::from_millis(500);
 const CALM: Duration = Duration::from_secs(5);
 const CUT_EVERY: Duration = Duration::from_secs(1);
+/// Give the replacement frame time to arrive after a burst of repairs.
+const RECOVERY: Duration = Duration::from_secs(3);
 /// How near to trouble a falling estimate must come to be believed.
 const AGREES: Duration = Duration::from_secs(3);
 
@@ -29,6 +32,7 @@ pub struct Target {
 
 #[derive(Debug)]
 pub struct Rate {
+    priority: Priority,
     bitrate: u32,
     ceiling: u32,
     /// What the person at this computer allows at most.
@@ -37,7 +41,7 @@ pub struct Rate {
     round_trips: VecDeque<(Instant, Duration)>,
     trouble_since: Option<Instant>,
     calm_since: Option<Instant>,
-    last_cut: Option<Instant>,
+    hold_cut_until: Option<Instant>,
     last_trouble: Option<Instant>,
     /// The browser's last estimate, and the ceiling that a fall of it set.
     estimate: Option<u32>,
@@ -49,8 +53,9 @@ pub struct Rate {
 }
 
 impl Rate {
-    pub fn new() -> Self {
+    pub fn new(priority: Priority) -> Self {
         Self {
+            priority,
             bitrate: START,
             ceiling: CEILING,
             limit: u32::MAX,
@@ -58,7 +63,7 @@ impl Rate {
             round_trips: VecDeque::new(),
             trouble_since: None,
             calm_since: None,
-            last_cut: None,
+            hold_cut_until: None,
             last_trouble: None,
             estimate: None,
             estimate_ceiling: None,
@@ -80,6 +85,20 @@ impl Rate {
         self.limit = most.unwrap_or(u32::MAX);
     }
 
+    /// A burst of resends can also lose the receiver reports. Back off on direct
+    /// evidence, at most once per interval. Measured arrival rates lead when available.
+    pub fn overloaded(&mut self, now: Instant) {
+        self.last_trouble = Some(now);
+        self.calm_since = None;
+        // The receiver can keep asking about the same lost packets well after
+        // the cut. Allow the new frame time to arrive before acting again.
+        if self.hold_cut_until.is_none_or(|until| now >= until) {
+            self.bitrate = self.limited(f64::from(self.target().bitrate) * 35.0 / 100.0);
+            self.trouble_since = None;
+            self.hold_cut_until = Some(now + RECOVERY);
+        }
+    }
+
     /// One receiver report.
     pub fn report(&mut self, now: Instant, lost: f64, round_trip: Option<Duration>) {
         let delayed = round_trip.is_some_and(|trip| self.is_delayed(now, trip));
@@ -88,10 +107,10 @@ impl Rate {
         if trouble {
             self.last_trouble = Some(now);
             let since = *self.trouble_since.get_or_insert(now);
-            let rested = self.last_cut.is_none_or(|cut| now - cut >= CUT_EVERY);
+            let rested = self.hold_cut_until.is_none_or(|until| now >= until);
             if now - since >= TROUBLE && rested {
                 self.bitrate = self.limited(f64::from(self.bitrate) * 0.8);
-                self.last_cut = Some(now);
+                self.hold_cut_until = Some(now + CUT_EVERY);
             }
         } else {
             self.trouble_since = None;
@@ -151,9 +170,16 @@ impl Rate {
             self.bitrate.min(most)
         });
         let bitrate = self.limited(f64::from(led));
-        let frame_rate = match bitrate {
-            2_000_000.. => 60,
-            1_000_000.. => 15,
+        // At a fixed bitrate, fewer frames leave more bits for each one. The viewer's
+        // own frame limit and both bitrate ceilings remain hard limits in every mode.
+        let frame_rate = match (self.priority, bitrate) {
+            (Priority::Quality, 8_000_000..) => 30,
+            (Priority::Quality, 2_000_000..) => 20,
+            (Priority::Quality, 1_000_000..) => 10,
+            (Priority::Quality, _) => 5,
+            (_, 2_000_000..) => 60,
+            (Priority::Latency, 1_000_000..) => 30,
+            (Priority::Latency, _) | (_, 1_000_000..) => 15,
             _ => 10,
         };
         Target {
@@ -166,7 +192,9 @@ impl Rate {
     pub fn news(&mut self) -> Option<Target> {
         let target = self.target();
         let near = target.bitrate.abs_diff(self.told.bitrate) < self.told.bitrate / 20;
-        let at_ceiling = target.bitrate == self.ceiling && self.told.bitrate != self.ceiling;
+        let ceiling = self.ceiling.min(self.limit);
+        let at_ceiling = self.told.bitrate > ceiling
+            || (target.bitrate == ceiling && self.told.bitrate != ceiling);
         if target == self.told || (near && !at_ceiling && target.frame_rate == self.told.frame_rate)
         {
             return None;
@@ -189,7 +217,7 @@ mod tests {
     impl Network {
         fn new() -> Self {
             Self {
-                rate: Rate::new(),
+                rate: Rate::new(Priority::Balanced),
                 now: Instant::now(),
             }
         }
@@ -260,8 +288,42 @@ mod tests {
     }
 
     #[test]
+    fn the_priority_changes_bits_per_frame_without_raising_either_limit() {
+        for (priority, expected) in [
+            (Priority::Balanced, [10, 15, 60, 60]),
+            (Priority::Latency, [15, 30, 60, 60]),
+            (Priority::Quality, [5, 10, 20, 30]),
+        ] {
+            let mut rate = Rate::new(priority);
+            rate.quality(12_000_000, 60);
+            rate.measured(20_000_000);
+            for (ceiling, fps) in [700_000, 1_000_000, 4_000_000, 12_000_000]
+                .into_iter()
+                .zip(expected)
+            {
+                rate.limit(Some(ceiling));
+                assert_eq!(
+                    rate.target(),
+                    Target {
+                        bitrate: ceiling,
+                        frame_rate: fps
+                    }
+                );
+            }
+            rate.quality(2_000_000, 3);
+            assert_eq!(
+                rate.target(),
+                Target {
+                    bitrate: 2_000_000,
+                    frame_rate: 3
+                }
+            );
+        }
+    }
+
+    #[test]
     fn a_slow_link_gets_fewer_frames() {
-        let mut rate = Rate::new();
+        let mut rate = Rate::new(Priority::Balanced);
         for (ceiling, frames) in [
             (2_000_000, 30),
             (1_999_999, 15),
@@ -288,7 +350,7 @@ mod tests {
 
     #[test]
     fn the_persons_own_limit_holds_against_the_viewers() {
-        let mut rate = Rate::new();
+        let mut rate = Rate::new(Priority::Balanced);
         rate.quality(50_000_000, 60);
         rate.limit(Some(1_500_000));
         assert_eq!(rate.target().bitrate, 1_500_000);
@@ -299,8 +361,44 @@ mod tests {
     }
 
     #[test]
+    fn a_small_reduction_of_the_local_limit_is_applied_immediately() {
+        let mut rate = Rate::new(Priority::Balanced);
+        rate.limit(Some(3_950_000));
+        assert_eq!(rate.news().unwrap().bitrate, 3_950_000);
+        rate.limit(Some(3_900_000));
+        rate.measured(3_880_000);
+        assert_eq!(rate.news().unwrap().bitrate, 3_880_000);
+    }
+
+    #[test]
+    fn late_reports_of_the_same_repair_storm_do_not_cut_twice() {
+        let mut network = Network::new();
+        network.rate.overloaded(network.now);
+        assert_eq!(network.run(2.5, 0.10, 40), 1_400_000);
+        assert_eq!(network.run(0.5, 0.10, 40), 1_120_000);
+    }
+
+    #[test]
+    fn a_repair_storm_backs_off_once_and_a_quiet_link_recovers() {
+        let mut network = Network::new();
+        network.rate.overloaded(network.now);
+        assert_eq!(network.rate.news().unwrap().bitrate, 1_400_000);
+        network
+            .rate
+            .overloaded(network.now + Duration::from_secs(1));
+        assert_eq!(network.rate.news(), None);
+        network.now += Duration::from_secs(3);
+        network.rate.overloaded(network.now);
+        assert_eq!(network.rate.news().unwrap().bitrate, 490_000);
+        assert!(network.run(6.0, 0.0, 40) > 490_000);
+        network.rate.measured(900_000);
+        network.rate.overloaded(network.now);
+        assert_eq!(network.rate.target().bitrate, 900_000);
+    }
+
+    #[test]
     fn small_changes_are_not_news() {
-        let mut rate = Rate::new();
+        let mut rate = Rate::new(Priority::Balanced);
         assert_eq!(rate.news(), None);
         rate.measured(4_100_000);
         assert_eq!(rate.news(), None);

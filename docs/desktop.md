@@ -107,7 +107,7 @@ Browsers leave these keys to the page, and GNOME 51 and Ubuntu's settings for it
 
 The service catches the keys (`crates/agent/src/shortcut.rs`). It keeps Ctrl, Alt and Shift back until the next key, click or turn of the wheel shows what they are for, or for 700 ms at most, and then passes them on in the order they were pressed. Of the shortcut itself the desktop gets nothing. Modifiers it already knew of are let go before the view changes.
 
-All of them is one stream from Mutter's `RecordArea`, over the rectangle that covers the monitors, scaled down to fit 3840x2160. With monitors of different scales Mutter draws the picture at the largest one. A position from the viewer is turned into a monitor and a pixel on it. It goes in through a stream of that monitor, which is in the same session and whose pictures nobody takes, because the area's own stream rounds positions to whole units of the desktop. Where no monitor is, the nearest one counts.
+All of them is one stream from Mutter's `RecordArea`, over the rectangle that covers the monitors, scaled down to fit the viewer and the negotiated video limits. With monitors of different scales Mutter draws the picture at the largest one. A position from the viewer is turned into a monitor and a pixel on it. It goes in through a stream of that monitor, which is in the same session and whose pictures nobody takes, because the area's own stream rounds positions to whole units of the desktop. Where no monitor is, the nearest one counts.
 
 GNOME holds up a pointer that crosses from one monitor to another beside the top bar, also one that is told where to go. So on the way to another monitor the pointer first goes to a place clear of the edges.
 
@@ -131,6 +131,14 @@ None of these is built.
 - KDE Plasma and other Wayland desktops: the RemoteDesktop and ScreenCast portals (`org.freedesktop.portal`), joined in one session. The person has to allow it in a dialog once, and a restore token can keep that. Input goes through libei or the portal's own calls. Desktops whose portal has no RemoteDesktop can be shown but not controlled.
 - X11 sessions: XDamage and XShm (or NVIDIA's capture library) for the picture, XTEST for input, XFixes and selections for the pointer and the clipboard, and the user's `DISPLAY` and `XAUTHORITY`. The lock screen is an ordinary window there, so it could be shown and typed into.
 
+## Streaming priorities and recovery
+
+Remote Desktop starts in Balanced mode. Lower latency asks the viewer for immediate playback, favors more frequent frames on a tight connection and lets pending video wait up to 80 ms. Balanced allows 180 ms. Higher quality allows 350 ms and sends fewer frames to preserve detail. These limits apply to pictures waiting to leave the agent. Capture, transmission and playback take additional time. The viewer's frame rate and bitrate limits still apply. Screen sharing keeps its own quality controls.
+
+The agent spaces packets out if connection checks show a round trip of 20 ms or more, or the viewer asks for too many repairs. It finishes the frame already in flight. If the oldest waiting picture expires or a third picture would queue behind it, the agent drops the dependent frames together, before numbering their packets. A fresh keyframe restarts the picture. If none arrives, the agent asks the encoder again at most once every 500 ms. Input and control messages travel separately.
+
+A combined 5120×1440 desktop starts at up to 3840×1080. A larger viewer can receive native pixels when its answer explicitly supports the selected HEVC or AV1 format at that size. A smaller window still gets a smaller picture. With H.264, missing limits or a rejected wide encode, the usual 3840×2160 bounding box applies. The agent preserves aspect ratio and maps pointer coordinates to the original desktop. The pointer stays in the stream for Site Manager.
+
 ## Testing
 
 `crates/desktop/examples/private_session/run.sh` starts a GNOME Shell of its own, with its own buses, PipeWire, settings and runtime directory, so nothing reaches the desktop it is started from. The client plays the service, decodes the frames and checks them against a test window.
@@ -141,6 +149,14 @@ None of these is built.
       crates/desktop/examples/private_session/target.js [--codec h265] [--encoder vah265enc] picture typing
 
 The tests are `picture`, `still`, `keyframe`, `bitrate`, `rate`, `latency`, `cost`, `typing`, `capslock`, `unicode`, `pointer`, `buttons`, `clipboard`, `viewport`, `release`, `killed`, `terminated`, `stopped`, `locked`, `monitors`, `views`, `aim`, `across` and `switches`. `monitors` and the last four need a second monitor, which `MONITORS="1280x720"` adds. `--monitor all` shows all of them in the other tests, and `SOURCES` sets the keyboard layouts.
+
+To test resizing across two 2560×1440 displays with a software H.264 encoder, run
+
+    MONITORS=2560x1440 crates/desktop/examples/private_session/run.sh <new-directory> 2560x1440 \
+      target/debug/examples/private_session target/debug/unifi-remote-agent-desktop \
+      crates/desktop/examples/private_session/target.js --encoder openh264enc ultrawide
+
+The test checks the 3840×1080 fallback, smaller windows and a return to the wider view. On a machine with a supported HEVC or AV1 encoder, select that codec and encoder to check native width.
 
 Screen sharing has tests of its own, with a browser as the viewer and a program that reads and presses the windows as a screen reader does. Both need Docker, and the second one `/dev/kvm`:
 

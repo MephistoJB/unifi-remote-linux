@@ -1,5 +1,5 @@
-//! The picture as H.264, always equally sharp. The bit rate decides how often a frame may go out
-//! instead of how good it looks, since a blurred terminal is of no use.
+//! One H.264 quantizer per link speed and detail setting. Protect readability on
+//! slower links by sending fewer frames rather than letting text blur without limit.
 
 use crate::picture::Picture;
 use openh264::{
@@ -15,8 +15,16 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Clone, Copy)]
+pub enum Detail {
+    Balanced,
+    Faster,
+    Sharper,
+}
+
 pub struct Encoder {
     h264: H264,
+    detail: Detail,
     quantizer: u8,
     bitrate: u32,
     interval: Duration,
@@ -31,9 +39,10 @@ pub struct Encoded {
 }
 
 impl Encoder {
-    pub fn new(bitrate: u32, frame_rate: u32) -> Result<Self, Error> {
-        let quantizer = quantizer(bitrate);
+    pub fn new(bitrate: u32, frame_rate: u32, detail: Detail) -> Result<Self, Error> {
+        let quantizer = quantizer(bitrate, detail);
         Ok(Self {
+            detail,
             h264: h264(quantizer)?,
             quantizer,
             bitrate: bitrate.max(1),
@@ -43,7 +52,7 @@ impl Encoder {
     }
 
     pub fn target(&mut self, bitrate: u32, frame_rate: u32) -> Result<(), Error> {
-        let quantizer = quantizer(bitrate);
+        let quantizer = quantizer(bitrate, self.detail);
         if quantizer != self.quantizer {
             self.h264 = h264(quantizer)?;
             self.quantizer = quantizer;
@@ -77,12 +86,17 @@ impl Encoder {
     }
 }
 
-/// Coarser only when the link is slow enough that a full screen would take seconds.
-fn quantizer(bitrate: u32) -> u8 {
-    match bitrate {
+fn quantizer(bitrate: u32, detail: Detail) -> u8 {
+    let normal = match bitrate {
         2_000_000.. => 22,
         1_000_000.. => 27,
         _ => 32,
+    };
+    // Use the same range as the original presets, even under heavy loss.
+    match detail {
+        Detail::Balanced => normal,
+        Detail::Faster => (normal + 5).min(32),
+        Detail::Sharper => (normal - 5).max(22),
     }
 }
 
@@ -127,7 +141,7 @@ mod tests {
     #[test]
     fn keyframes_carry_their_parameters_and_decode_to_the_picture() {
         let picture = Picture::new((640, 400)).unwrap();
-        let mut encoder = Encoder::new(4_000_000, 30).unwrap();
+        let mut encoder = Encoder::new(4_000_000, 30, Detail::Balanced).unwrap();
         let first = encoder.encode(&picture).unwrap().unwrap();
         assert!(first.keyframe);
         assert_eq!(kinds(&first.data), [7, 8, 5]);
@@ -149,9 +163,29 @@ mod tests {
     }
 
     #[test]
+    fn priority_survives_link_changes_and_keeps_each_picture_decodable() {
+        let picture = Picture::new((640, 400)).unwrap();
+        for (detail, expected) in [
+            (Detail::Balanced, [22, 27, 32]),
+            (Detail::Faster, [27, 32, 32]),
+            (Detail::Sharper, [22, 22, 27]),
+        ] {
+            let mut encoder = Encoder::new(4_000_000, 30, detail).unwrap();
+            let mut decoder = Decoder::new().unwrap();
+            for (rate, qp) in [4_000_000, 1_500_000, 500_000].into_iter().zip(expected) {
+                encoder.target(rate, 15).unwrap();
+                assert_eq!(encoder.quantizer, qp);
+                let frame = encoder.encode(&picture).unwrap().unwrap();
+                let shown = decoder.decode(&frame.data).unwrap().unwrap();
+                assert_eq!(shown.dimensions(), (640, 400));
+            }
+        }
+    }
+
+    #[test]
     fn a_frame_is_paid_for_before_the_next() {
         let picture = Picture::new((640, 400)).unwrap();
-        let mut encoder = Encoder::new(100_000, 30).unwrap();
+        let mut encoder = Encoder::new(100_000, 30, Detail::Balanced).unwrap();
         let started = Instant::now();
         let bytes = encoder.encode(&picture).unwrap().unwrap().data.len();
         let due = Duration::from_secs_f64(bytes as f64 * 8.0 / 100_000.0);

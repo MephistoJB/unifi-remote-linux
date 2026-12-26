@@ -74,6 +74,30 @@ const tests = {
     await cli(['tune', '--codec', 'auto']);
   },
 
+  async 'the ultrawide AV1 picture needs both the receiver level and a wide viewport'() {
+    await cli(['source', 'auto']);
+    lock('no');
+    await cli(['tune', '--codec', 'av1']);
+    for (const av1Level of [5, 13]) {
+      writeFileSync(`${LOGIND}/commands`, '');
+      const page = await joined({ av1Level }, { width: 640, height: 400 });
+      await sees(page, GREEN);
+      await tell(page, 'control', { type: 'viewport', width: 5120, height: 1440 });
+      const viewport = await until('the wide viewport reaching the helper', () =>
+        readFileSync(`${LOGIND}/commands`, 'utf8').split('\n').find(line => line.includes('5120, 1440')));
+      same(viewport.includes('native_wide: true'), av1Level === 13, 'negotiated width permission');
+      if (av1Level === 13) {
+        const left = await sees(page, [0, 0, 0], { width: 5120, x: 0.01 });
+        same(left.height, 1440, 'decoded height');
+        await sees(page, [255, 255, 255], { width: 5120, x: 0.99 });
+        await tell(page, 'control', { type: 'viewport', width: 640, height: 400 });
+      }
+      await sees(page, GREEN, { width: 640 });
+      await leave(page);
+    }
+    await cli(['tune', '--codec', 'auto']);
+  },
+
   async 'a screen that locks is opened with the password, and left as it was found'() {
     forget();
     const page = await joined();

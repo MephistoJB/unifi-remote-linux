@@ -20,6 +20,10 @@ To install what you built, copy `dist` and `packaging/install.sh` to the compute
 
 The console latency tests in `tests/e2e/run.mjs` and `tests/e2e/link.mjs` alternate red and blue in the top left corner. They time the video callback that shows the expected colour. Still frames and unrelated updates do not count. A missing marker fails the run. The reports give the median and the nearest-rank 95th percentile. These times include the console, transport and browser. They do not measure desktop capture alone.
 
+Run `node tests/e2e/link.mjs target/debug --recovery latency` only in a disposable test container with its own network namespace, `tc` and NET_ADMIN. Repeat with `balanced` and `quality`. The test constrains loopback, checks input and control delivery and waits for a new picture after the link recovers.
+
+The ultrawide browser test in `tests/e2e/root.mjs` supplies a capable AV1 answer and checks both halves of a decoded frame, then checks the fallback with a restricted answer. The 5120×1440 fixture in `tests/mock/clips/wide.obu` is one black and white frame generated with FFmpeg and libaom. The test does not establish what a particular Site Manager version accepts. To check a software HEVC round trip with the GStreamer plugins x265enc and avdec_h265 installed, run `cargo test -p desktop --lib encode::tests::ultrawide_hevc_round_trip -- --ignored --exact`.
+
 No test contacts Ubiquiti's servers. Where the code or the tests speak of the specification, they mean the author's own notes on how a client talks to a UniFi site.
 
 A tag `v<version>` builds every package on GitHub and puts them in a draft release.

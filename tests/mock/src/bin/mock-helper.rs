@@ -14,7 +14,10 @@ use std::{
     os::fd::{FromRawFd, OwnedFd},
     os::unix::net::UnixStream,
     path::Path,
-    sync::{Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -24,6 +27,8 @@ const COMMANDS: &str = "/run/uur-logind/commands";
 const DESKTOP: &str = r"printf '\033[?25l\033[48;2;0;160;0m\033[2J'; while :; do sleep 1; done";
 
 const AV1: &[u8] = include_bytes!("../../clips/green.obu");
+/// A single 5120x1440 AV1 level 5.1 keyframe, black on the left and white on the right.
+const WIDE: &[u8] = include_bytes!("../../clips/wide.obu");
 /// What an AV1 temporal unit begins with.
 const TEMPORAL_DELIMITER: [u8; 2] = [0x12, 0];
 
@@ -46,8 +51,19 @@ fn main() -> io::Result<()> {
 /// Sends the clip over and over, until the service has enough.
 fn play(service: &UnixStream) -> io::Result<()> {
     let mut commands = service.try_clone()?;
+    let wide = Arc::new(AtomicBool::new(false));
+    let wanted = Arc::clone(&wide);
     thread::spawn(move || {
-        while matches!(read_command(&mut commands), Ok(Some(c)) if c != Command::Stop) {}
+        while let Ok(Some(command)) = read_command(&mut commands) {
+            match command {
+                Command::Stop => break,
+                Command::Viewport { size, native_wide } => {
+                    note(&command);
+                    wanted.store(native_wide && size == Some((5120, 1440)), Ordering::Relaxed);
+                }
+                _ => {}
+            }
+        }
     });
     let ready = Event::Ready {
         width: 640,
@@ -62,16 +78,29 @@ fn play(service: &UnixStream) -> io::Result<()> {
         .chain([AV1.len()])
         .collect();
     let began = Instant::now();
+    let mut showing_wide = false;
+    let mut units = starts.windows(2).enumerate().cycle();
     loop {
-        for (i, unit) in starts.windows(2).enumerate() {
-            let frame = Frame {
-                keyframe: i == 0,
-                at: began.elapsed().as_micros() as u64,
-                data: AV1[unit[0]..unit[1]].into(),
-            };
-            write_frame(&mut &*service, &frame)?;
-            thread::sleep(Duration::from_millis(100));
+        let next = wide.load(Ordering::Relaxed);
+        if next != showing_wide {
+            showing_wide = next;
+            let (width, height) = if next { (5120, 1440) } else { (640, 400) };
+            write_event(&mut &*service, &Event::Resized { width, height })?;
+            units = starts.windows(2).enumerate().cycle();
         }
+        let (i, unit) = units.next().unwrap();
+        let frame = Frame {
+            keyframe: showing_wide || i == 0,
+            at: began.elapsed().as_micros() as u64,
+            data: if showing_wide {
+                WIDE
+            } else {
+                &AV1[unit[0]..unit[1]]
+            }
+            .into(),
+        };
+        write_frame(&mut &*service, &frame)?;
+        thread::sleep(Duration::from_millis(100));
     }
 }
 

@@ -31,11 +31,11 @@ pub mod words;
 pub use cli::{Client, connect_patiently, monitor_words, source_words};
 pub use control::{Answer, Request};
 pub use service::{Connection, SessionStatus, Status, now};
-pub use store::{Settings, SourceChoice};
+pub use store::{Priority, Settings, SourceChoice};
 
 use backend::Backend;
 use clap::{Parser, Subcommand, ValueEnum};
-use codec::CodecChoice;
+pub use codec::CodecChoice;
 use logind::Logind;
 use screen::Sources;
 use service::{Order, Service};
@@ -110,15 +110,18 @@ enum Task {
         #[arg(value_parser = megabits)]
         most: Limit,
     },
-    /// Settings that can make the connection faster
+    /// Set the streaming priority and advanced connection settings
     Tune {
+        /// Trade response time against picture detail
+        #[arg(long, value_enum)]
+        priority: Option<Priority>,
         /// The codec to offer beside plain H.264
         #[arg(long)]
         codec: Option<CodecChoice>,
         /// Describe H.264 in the offer; "off" sends it as UniFi's own agents do
         #[arg(long, value_name = "on|off", value_parser = switch)]
         format_line: Option<bool>,
-        /// Let a large frame leave over a moment instead of all at once
+        /// Force video pacing even on a fast local link (off lets the agent decide)
         #[arg(long, value_name = "on|off", value_parser = switch)]
         pacing: Option<bool>,
         /// Ask the browser to show frames without delay
@@ -297,6 +300,7 @@ fn perform(task: Task, control: &Path) -> Result<(), String> {
             cli::simple(client, &Request::MaxBitrate { bits: most.0 }, "Saved.")
         }
         Task::Tune {
+            priority,
             codec,
             format_line,
             pacing,
@@ -306,6 +310,7 @@ fn perform(task: Task, control: &Path) -> Result<(), String> {
         } => cli::simple(
             client,
             &Request::Tune {
+                priority,
                 codec,
                 format_line,
                 pacing,
@@ -387,6 +392,36 @@ fn serve(run: Run, control: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tune_accepts_a_streaming_priority() {
+        for (name, expected) in [
+            ("balanced", Priority::Balanced),
+            ("latency", Priority::Latency),
+            ("quality", Priority::Quality),
+        ] {
+            let args =
+                Arguments::try_parse_from(["unifi-remote", "tune", "--priority", name]).unwrap();
+            assert!(
+                matches!(args.command, Task::Tune { priority, .. } if priority == Some(expected))
+            );
+        }
+        let args = Arguments::try_parse_from(["unifi-remote", "tune", "--pacing", "on"]).unwrap();
+        assert!(matches!(
+            args.command,
+            Task::Tune {
+                priority: None,
+                pacing: Some(true),
+                ..
+            }
+        ));
+        assert!(Arguments::try_parse_from(["unifi-remote", "tune", "--priority", "fast"]).is_err());
+        let help = Arguments::try_parse_from(["unifi-remote", "tune", "--help"])
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(help.contains("--priority") && help.contains("balanced, latency, quality"));
+    }
 
     #[test]
     fn a_limit_is_given_in_megabits() {

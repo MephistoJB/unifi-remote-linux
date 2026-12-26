@@ -81,6 +81,7 @@ export class Remote extends Socket {
       case 'passwordRemove': status.password = false; break;
       case 'source': status.source = more.source; break;
       case 'monitor': status.monitor = more.monitor; break;
+      case 'tune': Object.assign(status.performance, more); break;
       case 'viewOnly': status.viewOnly = more.on; break;
       case 'maxBitrate': status.maxBitrate = more.bits ?? null; break;
       case 'stop': delete status.session; status.stoppedUntil = now() + 300; break;

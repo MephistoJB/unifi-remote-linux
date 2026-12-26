@@ -144,6 +144,8 @@ pub enum PeerEvent {
     /// Something that is not text, or a broken channel, or its end.
     Closed(Channel),
     KeyframeWanted,
+    /// Replaying missing packets would crowd out current video and input.
+    RepairOverload,
     /// The share of packets lost since the last report, and the time there and back.
     Report {
         lost: f64,
@@ -188,13 +190,18 @@ impl Peer {
             media.register_codec(parameters.clone(), RtpCodecKind::Video)?;
             offered.push(parameters);
         }
+        let delivery = Arc::new(Delivery::default());
         let mut registry = Registry::new()
             .with(
                 Slot::NackResponder,
                 NackResponderBuilder::new().with_size(RESEND).build(),
             )
             .with(Slot::SenderReport, SenderReportBuilder::new().build())
-            .with(Slot::from(14_000), Feedback::default());
+            // Below the NACK responder, so resends pass here as well as original packets.
+            .with(
+                Slot::Pacer,
+                Feedback::new(events.clone(), Arc::clone(&delivery)),
+            );
         let mut extend = |uri: &str| {
             let uri = uri.to_owned();
             let extension = RTCRtpHeaderExtensionCapability { uri };
@@ -273,7 +280,6 @@ impl Peer {
             .await?;
         // The track names one codec, and without this the offer would hold only that one.
         transceiver.set_codec_preferences(offered).await?;
-        let delivery = Arc::new(Delivery::default());
         tasks.spawn(read_feedback(
             Arc::clone(&track),
             ssrc,
@@ -330,6 +336,29 @@ impl Peer {
 
     pub async fn send(&self, channel: Channel, text: &str) -> Result<()> {
         self.channels[channel as usize].send_text(text).await
+    }
+
+    /// Before the first picture, the connectivity checks are the only timing evidence.
+    pub async fn initially_pace(&self) -> bool {
+        let rtt = self.initial_rtt().await;
+        log::debug!("initial video round trip: {rtt:?}");
+        rtt.is_some_and(|trip| trip >= Duration::from_millis(20))
+    }
+
+    async fn initial_rtt(&self) -> Option<Duration> {
+        use rtc::statistics::{StatsSelector, report::RTCStatsReportEntry};
+        let stats = self
+            .connection
+            .get_stats(Instant::now(), StatsSelector::None)
+            .await;
+        stats.iter().find_map(|entry| match entry {
+            RTCStatsReportEntry::IceCandidatePair(pair)
+                if pair.nominated && pair.current_round_trip_time > 0.0 =>
+            {
+                Duration::try_from_secs_f64(pair.current_round_trip_time).ok()
+            }
+            _ => None,
+        })
     }
 
     /// Where the viewer is, as far as the connection knows: itself, or the relay it comes through.
@@ -677,12 +706,67 @@ impl BandwidthEstimator for Estimator {
     }
 }
 
-/// Hands the viewer's RTCP to the session, which the library otherwise keeps to itself. It sits
-/// last, after every part of the library that reads RTCP.
-#[derive(Default)]
+/// Pass RTCP up to the session. On the way out, limit retransmissions as well: the
+/// library can otherwise repeat a full send buffer at once, outside our video pacer.
 struct Feedback {
     reads: VecDeque<TaggedPacket>,
     writes: VecDeque<TaggedPacket>,
+    events: mpsc::Sender<PeerEvent>,
+    repairs: Repairs,
+    delivery: Arc<Delivery>,
+}
+
+impl Feedback {
+    fn new(events: mpsc::Sender<PeerEvent>, delivery: Arc<Delivery>) -> Self {
+        Self {
+            reads: VecDeque::new(),
+            writes: VecDeque::new(),
+            events,
+            delivery,
+            repairs: Repairs {
+                credit: Repairs::BURST,
+                warned: None,
+            },
+        }
+    }
+}
+
+/// Save room for a short burst of ordinary losses. A prolonged outage is cheaper
+/// to repair with a fresh picture than with repeated copies of the missed frames.
+struct Repairs {
+    credit: usize,
+    warned: Option<(Instant, u32)>,
+}
+
+impl Repairs {
+    const BURST: usize = 8 * crate::video::FRAGMENT;
+
+    fn allow(
+        &mut self,
+        now: Instant,
+        stamp: u32,
+        bytes: usize,
+        repeat: bool,
+        events: &mpsc::Sender<PeerEvent>,
+    ) -> bool {
+        if !repeat {
+            self.credit = (self.credit + bytes / 10).min(Self::BURST);
+            return true;
+        }
+        if let Some(credit) = self.credit.checked_sub(bytes) {
+            self.credit = credit;
+            return true;
+        }
+        // Repeated requests for the same damaged picture say nothing new
+        // about the next one. Its replacement already has a retry clock.
+        if self.warned.is_none_or(|(at, picture)| {
+            stamp != picture && now.saturating_duration_since(at) >= Duration::from_millis(250)
+        }) && events.try_send(PeerEvent::RepairOverload).is_ok()
+        {
+            self.warned = Some((now, stamp));
+        }
+        false
+    }
 }
 
 impl Protocol<TaggedPacket, TaggedPacket, ()> for Feedback {
@@ -705,6 +789,20 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for Feedback {
     }
 
     fn handle_write(&mut self, message: TaggedPacket) -> std::result::Result<(), RtcError> {
+        if let Packet::Rtp(packet) = &message.message.packet {
+            let repeat = message.message.has(&Attribute::Retransmission);
+            if (repeat && self.delivery.superseded(packet.header.timestamp))
+                || !self.repairs.allow(
+                    message.now,
+                    packet.header.timestamp,
+                    packet.payload.len(),
+                    repeat,
+                    &self.events,
+                )
+            {
+                return Ok(());
+            }
+        }
         self.writes.push_back(message);
         Ok(())
     }
@@ -724,6 +822,34 @@ impl Interceptor for Feedback {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repair_bursts_are_limited_without_dropping_new_video_or_flooding_the_session() {
+        let (tx, mut rx) = mpsc::channel(1);
+        let now = Instant::now();
+        let mut budget = Repairs {
+            credit: Repairs::BURST,
+            warned: None,
+        };
+        let packet = crate::video::FRAGMENT;
+        for _ in 0..8 {
+            assert!(budget.allow(now, 17, packet, true, &tx));
+        }
+        assert!(rx.try_recv().is_err());
+        assert!(!budget.allow(now, 17, packet, true, &tx));
+        assert!(matches!(rx.try_recv(), Ok(PeerEvent::RepairOverload)));
+        for _ in 0..10 {
+            assert!(!budget.allow(now, 17, packet, true, &tx));
+            assert!(budget.allow(now, 17, packet, false, &tx));
+        }
+        assert!(budget.allow(now, 17, packet, true, &tx));
+        assert!(rx.try_recv().is_err());
+        let later = now + Duration::from_secs(1);
+        assert!(!budget.allow(later, 17, packet, true, &tx));
+        assert!(rx.try_recv().is_err());
+        assert!(!budget.allow(later, 18, packet, true, &tx));
+        assert!(matches!(rx.try_recv(), Ok(PeerEvent::RepairOverload)));
+    }
 
     #[test]
     fn an_answer_says_which_codecs_it_keeps_and_which_is_best() {

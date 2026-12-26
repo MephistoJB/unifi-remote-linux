@@ -5,7 +5,7 @@ use crate::{
     machine,
     peer::{Channel, Extras, Peer, PeerEvent, Purpose},
     rate::{Rate, Target},
-    screen::{Kind, Screen, Shown, Sources},
+    screen::{Kind, Screen, Sources},
     service::Status,
     shortcut::Shortcut,
     store::Settings,
@@ -211,8 +211,7 @@ async fn prepare<'a>(
     .await?;
 
     let deadline = Instant::now() + TO_OFFER;
-    // Few frames wait here: a source that is ahead of the network must notice.
-    let (frames, video) = mpsc::channel(2);
+    let (frames, video) = video::channel(setting.settings.performance.priority);
     // A desktop's codecs are its helper's to say, so for the offer it has to run already. It shows
     // nothing before it is told to start, which is after the viewer has proved who it is.
     let mut screen = None;
@@ -229,7 +228,7 @@ async fn prepare<'a>(
         let codecs = setting.settings.performance.codec.offered(&codecs);
         let extras = Extras {
             format_line: setting.settings.performance.format_line,
-            playout_delay: setting.settings.performance.playout_delay,
+            playout_delay: setting.settings.performance.immediate(),
             arrival_estimate: setting.settings.performance.arrival_estimate,
         };
         let purpose = Purpose::RemoteDesktop(extras);
@@ -257,7 +256,7 @@ async fn prepare<'a>(
     .await?;
     let mut live = setting.live.clone();
     let now = live.borrow_and_update().settings.clone();
-    let mut rate = Rate::new();
+    let mut rate = Rate::new(setting.settings.performance.priority);
     rate.limit(now.max_bitrate);
     Ok(Running {
         view_only: now.view_only,
@@ -289,6 +288,7 @@ async fn prepare<'a>(
         rate,
         pace: watch::channel(None).0,
         viewport: None,
+        native_wide: false,
         assembly: Assembly::default(),
         copied: 0,
         asked_ctrl_alt_del: false,
@@ -302,7 +302,7 @@ fn launch(
     kind: &Kind,
     view: &View,
     number: u32,
-    frames: mpsc::Sender<Shown>,
+    frames: video::Feed,
 ) -> Result<Source, Cause> {
     let (events, inbox) = mpsc::channel(64);
     let screen = Screen::start(&setting.sources, kind, view, number, events, frames)
@@ -376,9 +376,9 @@ struct Running<'a> {
     connected: bool,
     control_open: bool,
     /// Where the sources put their frames, one source after the other.
-    frames: mpsc::Sender<Shown>,
+    frames: video::Feed,
     /// The other end, until the viewer is connected.
-    to_send: Option<mpsc::Receiver<Shown>>,
+    to_send: Option<video::Frames>,
     /// How many sources this session has had.
     shown: u32,
     /// The viewer was told that another picture is coming.
@@ -396,6 +396,7 @@ struct Running<'a> {
     rate: Rate,
     pace: watch::Sender<Option<u32>>,
     viewport: Option<(u32, u32)>,
+    native_wide: bool,
     assembly: Assembly,
     /// The number of the last text sent to the viewer's clipboard.
     copied: u64,
@@ -517,6 +518,10 @@ impl Running<'_> {
             }
         }
         self.payloads = self.peer.answer(sdp).await.map_err(failed)?;
+        self.native_wide = self
+            .payloads
+            .first()
+            .is_some_and(|&(codec, pt)| crate::codec::native_wide(sdp, codec, pt));
         for (candidate, mid) in early {
             self.candidate(candidate, mid).await;
         }
@@ -557,7 +562,17 @@ impl Running<'_> {
                 log::debug!("{channel:?} closed");
                 return Err(Cause::ViewerEnded);
             }
-            PeerEvent::KeyframeWanted => self.command(Command::Keyframe),
+            PeerEvent::KeyframeWanted => self.frames.refresh(),
+            PeerEvent::RepairOverload => {
+                // The first burst can overflow a shallow buffer on an otherwise
+                // healthy link. Spread it out before cutting picture quality.
+                if self.pace.borrow().is_some() {
+                    self.rate.overloaded(Instant::now());
+                }
+                self.pace.send_replace(Some(self.rate.target().bitrate));
+                self.retarget().await?;
+                self.frames.refresh();
+            }
             PeerEvent::Report { lost, round_trip } => {
                 self.rate.report(Instant::now(), lost, round_trip);
                 self.retarget().await?;
@@ -610,14 +625,17 @@ impl Running<'_> {
             delivery: Arc::clone(&self.peer.delivery),
             ssrc: self.peer.ssrc,
             payloads: self.payloads.clone(),
-            no_delay: self.setting.settings.performance.playout_delay,
+            no_delay: self.setting.settings.performance.immediate(),
         };
+        if self.peer.initially_pace().await {
+            self.pace.send_replace(Some(self.rate.target().bitrate));
+        }
+        self.show()?;
         self.video = Some(tokio::spawn(video::send(
             stream,
             video,
             self.pace.subscribe(),
         )));
-        self.show()?;
         log::info!(
             "session {}: connected, showing the {}",
             self.request.session,
@@ -661,9 +679,7 @@ impl Running<'_> {
             },
         };
         self.command(start);
-        self.command(Command::Viewport {
-            size: self.viewport,
-        });
+        self.send_viewport();
         self.aim(self.rate.target());
         Ok(())
     }
@@ -717,14 +733,17 @@ impl Running<'_> {
                 max_bitrate,
                 max_frame_rate,
             } => {
-                self.rate.quality(max_bitrate, max_frame_rate);
+                let ceiling = if self.native_wide {
+                    max_bitrate.min(source::WIDE_BITRATE)
+                } else {
+                    max_bitrate
+                };
+                self.rate.quality(ceiling, max_frame_rate);
                 self.retarget().await
             }
             Control::Viewport { width, height } => {
                 self.viewport = (width > 0 && height > 0).then_some((width, height));
-                self.command(Command::Viewport {
-                    size: self.viewport,
-                });
+                self.send_viewport();
                 Ok(())
             }
             Control::CtrlAltDel => {
@@ -945,13 +964,21 @@ impl Running<'_> {
         self.tell_target(target).await
     }
 
+    fn send_viewport(&self) {
+        self.command(Command::Viewport {
+            size: self.viewport,
+            native_wide: self.native_wide && matches!(self.kind, Kind::Desktop(_)),
+        });
+    }
+
     fn aim(&self, target: Target) {
         self.command(Command::Target {
             bitrate: target.bitrate,
             frame_rate: target.frame_rate,
         });
         // At the target itself: 2.5 times as fast still overfilled a slow link's buffer.
-        let paced = self.setting.settings.performance.pacing;
+        let performance = &self.setting.settings.performance;
+        let paced = performance.pacing || self.pace.borrow().is_some();
         self.pace.send_replace(paced.then_some(target.bitrate));
     }
 

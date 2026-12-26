@@ -117,6 +117,20 @@ const tests = {
     await desk.reads('Ready');
     same((await asked(remote, 2)).map(one => one.command), ['stop', 'open'], 'asked');
   },
+  async 'streaming controls keep the other settings'() {
+    await page('Remote Desktop');
+    await desk.reads('Choose faster updates or more detail per frame.');
+    await desk.choose('Streaming priority', 'Lower latency');
+    same(await asked(remote), [{ command: 'tune', priority: 'latency' }], 'latency');
+    await desk.choose('Preferred codec', 'AV1');
+    same(await asked(remote), [{ command: 'tune', codec: 'av1' }], 'codec');
+    await desk.choose('Streaming priority', 'Higher quality');
+    same(await asked(remote), [{ command: 'tune', priority: 'quality' }], 'quality');
+    await desk.reads('AV1');
+    await desk.choose('Preferred codec', 'Automatic');
+    await desk.choose('Streaming priority', 'Balanced');
+    same(await asked(remote, 2), [{ command: 'tune', codec: 'auto' }, { command: 'tune', priority: 'balanced' }], 'defaults');
+  },
   async 'every setting is one request'() {
     await desk.turn('Let viewers connect');
     await desk.reads('Nobody can connect until you turn it on again.');

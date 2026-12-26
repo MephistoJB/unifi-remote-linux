@@ -9,7 +9,7 @@ use super::{
 use crate::{
     logind::Desktop,
     peer::{Channel, Peer, PeerEvent, Purpose},
-    screen::{Kind, Screen, Shown, Sources},
+    screen::{Kind, Screen, Sources},
     session::{SCREEN_LOCKED, lock_again, unlock},
     video::{self, Stream},
 };
@@ -28,7 +28,6 @@ use webrtc::error::Result as RtcResult;
 
 /// The helper's self-test, which it does when it starts.
 const TO_SAY_CODECS: Duration = Duration::from_secs(8);
-const KEYFRAMES: Duration = Duration::from_millis(500);
 /// The largest picture. The vendor's viewer expects no more.
 const LARGEST: (u32, u32) = (1920, 1080);
 const MAX_INPUT: usize = 4096;
@@ -58,9 +57,9 @@ pub struct Session {
     screen: Option<(Screen, mpsc::Receiver<Option<Event>>)>,
     /// How many sources this session has had.
     shown: u32,
-    frames: mpsc::Sender<Shown>,
+    frames: video::Feed,
     /// The other end, until the viewer is connected.
-    to_send: Option<mpsc::Receiver<Shown>>,
+    to_send: Option<video::Frames>,
     /// When the helper must have said that it can encode.
     deadline: Option<Instant>,
     making: Option<JoinHandle<RtcResult<Made>>>,
@@ -72,9 +71,9 @@ pub struct Session {
     controlled: bool,
     hands: Hands,
     quality: Quality,
+    pace: watch::Sender<Option<u32>>,
     /// When the last report came, and how many frames had been sent by then.
     reported: (Instant, u64),
-    keyframe: Option<Instant>,
     /// The desktop to lock again, because it was locked when the viewer came.
     relock: Option<Desktop>,
 }
@@ -144,8 +143,7 @@ impl Session {
         tls: Arc<ClientConfig>,
         kind: Kind,
     ) -> io::Result<Self> {
-        // Few frames wait here: a source that is ahead of the network must notice.
-        let (frames, to_send) = mpsc::channel(2);
+        let (frames, to_send) = video::channel(crate::Priority::Balanced);
         let mut session = Self {
             service,
             sources,
@@ -165,8 +163,8 @@ impl Session {
             controlled: false,
             hands: Hands::default(),
             quality: Quality::default(),
+            pace: watch::channel(None).0,
             reported: (Instant::now(), 0),
-            keyframe: None,
             relock: None,
         };
         if matches!(session.kind, Kind::Desktop(_)) {
@@ -317,12 +315,10 @@ impl Session {
             PeerEvent::Opened(Channel::Control) => self.tell_quality().await,
             PeerEvent::Opened(_) => self.service.media(Media::InputOpen(true)),
             PeerEvent::Closed(_) => self.service.media(Media::InputOpen(false)),
-            PeerEvent::KeyframeWanted => {
-                let now = Instant::now();
-                if self.keyframe.is_none_or(|at| now - at >= KEYFRAMES) {
-                    self.keyframe = Some(now);
-                    self.command(Command::Keyframe);
-                }
+            PeerEvent::KeyframeWanted => self.frames.refresh(),
+            PeerEvent::RepairOverload => {
+                self.pace.send_replace(Some(self.quality.tier().bitrate));
+                self.frames.refresh();
             }
             PeerEvent::Text(Channel::Control, text) => {
                 if let Some(report) = Report::read(&text) {
@@ -395,9 +391,16 @@ impl Session {
             payloads: self.payloads.clone(),
             no_delay: false,
         };
-        let at_once = watch::channel(None).1;
-        self.video = Some(tokio::spawn(video::send(stream, frames, at_once)));
-        self.show()
+        if peer.initially_pace().await {
+            self.pace.send_replace(Some(self.quality.tier().bitrate));
+        }
+        self.show()?;
+        self.video = Some(tokio::spawn(video::send(
+            stream,
+            frames,
+            self.pace.subscribe(),
+        )));
+        Ok(())
     }
 
     /// Shows this kind of screen, with a source of its own.
@@ -413,6 +416,7 @@ impl Session {
         self.command(start(page || self.controlled));
         self.command(Command::Viewport {
             size: Some(LARGEST),
+            native_wide: false,
         });
         self.aim();
         Ok(())
@@ -536,6 +540,9 @@ impl Session {
 
     fn aim(&self) {
         let tier = self.quality.tier();
+        if self.pace.borrow().is_some() {
+            self.pace.send_replace(Some(tier.bitrate));
+        }
         self.command(Command::Target {
             bitrate: tier.bitrate,
             frame_rate: tier.frame_rate,
