@@ -273,6 +273,20 @@ impl Encoder {
         self.way.name
     }
 
+    /// Once a frame has come out, both the capture and the encoder input have negotiated formats.
+    pub fn report(&self) {
+        let input = self
+            .element
+            .static_pad("sink")
+            .and_then(|pad| pad.current_caps());
+        eprintln!(
+            "desktop capture={} encoder={} encoder-input={}",
+            memory(&self.from),
+            self.name(),
+            input.as_deref().map(memory).unwrap_or("unknown")
+        );
+    }
+
     pub fn takes(&self, caps: &gst::CapsRef) -> bool {
         self.from.as_ref() == caps
     }
@@ -327,6 +341,22 @@ impl Encoder {
 impl Drop for Encoder {
     fn drop(&mut self) {
         stop(&self.pipeline);
+    }
+}
+
+/// A hardware encoder can take ordinary system memory too. Read the negotiated buffer type.
+fn memory(caps: &gst::CapsRef) -> &'static str {
+    let Some(features) = caps.features(0).filter(|_| caps.is_fixed()) else {
+        return "unknown";
+    };
+    if features.contains("memory:DMABuf") {
+        "dmabuf"
+    } else if features.contains("memory:GLMemory") {
+        "gl"
+    } else if features.contains("memory:SystemMemory") {
+        "system"
+    } else {
+        "unknown"
     }
 }
 
@@ -431,6 +461,22 @@ fn frame_of(sample: &gst::Sample) -> Option<Frame> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_negotiated_caps_identify_the_memory_in_use() {
+        gst::init().unwrap();
+        for (caps, expected) in [
+            ("video/x-raw", "system"),
+            ("video/x-raw(memory:DMABuf)", "dmabuf"),
+            ("video/x-raw(memory:GLMemory)", "gl"),
+            ("video/x-raw(memory:Other)", "unknown"),
+            ("video/x-raw(ANY)", "unknown"),
+            ("video/x-raw(memory:DMABuf); video/x-raw", "unknown"),
+        ] {
+            let actual = caps.parse::<gst::Caps>().unwrap();
+            assert_eq!(memory(&actual), expected, "{caps}");
+        }
+    }
 
     #[test]
     fn each_picture_gets_its_share_of_the_bitrate() {

@@ -368,8 +368,11 @@ impl Decoder {
                 "av1parse ! av1dec",
             ),
         };
+        // Prefer the browser's BT.709 matrix when the encoder omits it (OpenH264).
+        // The second caps alternative keeps any other matrix that the stream declares.
         let pipeline = gst::parse::launch(&format!(
-            "appsrc name=in format=time caps={caps} ! {elements} ! videoconvert ! \
+            "appsrc name=in format=time caps={caps} ! {elements} ! \
+             video/x-raw,colorimetry=(string)2:3:7:1;video/x-raw ! videoconvert ! \
              video/x-raw,format=RGB ! appsink name=out sync=false"
         ))
         .map_err(text)?
@@ -1063,7 +1066,9 @@ fn viewport(setup: &Setup, _: &mut Window) -> Outcome {
     let mut helper = Helper::start(setup)?;
     let full = helper.size;
     let mut result = Vec::new();
-    for size in [Some((1280, 1000)), Some((641, 361)), None] {
+    // The helper never enlarges the desktop or signals a resize for a window that already fits.
+    let wide = 1280.min(full.0 * 2 / 3);
+    for size in [Some((wide, 1000)), Some((wide / 2 + 1, 361)), None] {
         // A window dragged through many sizes ends in one change.
         for step in 0..10 {
             let size = size.map(|(width, height)| (width + 10 * (9 - step), height));

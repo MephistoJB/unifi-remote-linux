@@ -345,6 +345,7 @@ struct Desktop<'a> {
 struct Running {
     encoder: Encoder,
     number: u64,
+    first_frame: bool,
     /// When the picture being encoded went in.
     busy: Option<Instant>,
 }
@@ -715,6 +716,7 @@ impl<'a> Desktop<'a> {
                     self.encoder = Some(Running {
                         encoder,
                         number: self.number,
+                        first_frame: true,
                         busy: None,
                     });
                     // Its first frame is a keyframe, of whatever the screen shows now.
@@ -787,6 +789,9 @@ impl<'a> Desktop<'a> {
             return;
         };
         running.busy = None;
+        if std::mem::take(&mut running.first_frame) {
+            running.encoder.report();
+        }
         self.choice.worked();
         self.turns.made(frame.data.len(), Instant::now());
         let size = running.encoder.size;

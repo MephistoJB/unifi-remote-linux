@@ -10,6 +10,8 @@ It needs `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS` and `HOME` from the user'
 
 On Ubuntu it needs the packages `gstreamer1.0-pipewire`, `gstreamer1.0-gl`, `gstreamer1.0-plugins-base` and `gstreamer1.0-plugins-bad` (NVENC, OpenH264 and the stream parsers); `gstreamer1.0-plugins-extra` adds VA-API and `gstreamer1.0-plugins-ugly` adds x264. Building needs `libgstreamer1.0-dev`, `libgstreamer-plugins-base1.0-dev`, `libwayland-dev` and `libxkbcommon-dev`, and `libgtk-4-dev` for the windows of screen sharing; a build against GStreamer 1.26 on Debian trixie runs here.
 
+The helper logs the buffer types when each desktop encoder produces its first frame. Look for `desktop capture=` in `journalctl -u unifi-remote-agent`. For example, `capture=dmabuf encoder=nvh264enc encoder-input=gl` means PipeWire supplied a DMA-BUF and the NVIDIA encoder took OpenGL memory. Either end can report `system` for system memory or `unknown` if the format is unclear. These fields describe the two ends of the pipeline. They cannot rule out a copy inside a driver.
+
 At least one of these encoders has to work. They are tried in this order, and `Ready` names the one in use:
 
 | Codec | Encoders |
