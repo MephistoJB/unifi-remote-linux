@@ -80,8 +80,9 @@ impl Setup {
     }
 
     pub fn have(&self, request: Value) -> Map<String, Value> {
-        let answer = self.ask(request.clone());
-        assert_eq!(answer["ok"], true, "{request}: {answer:?}");
+        let command = request["command"].as_str().unwrap().to_owned();
+        let answer = self.ask(request);
+        assert_eq!(answer["ok"], true, "{command}: {}", answer["error"]);
         answer
     }
 

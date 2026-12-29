@@ -84,7 +84,20 @@ jobs:
 
       # Both vm binaries operate on real network interfaces or mounts in tests/net-files-vm.
       - name: Test the workspace with mock consoles
-        run: cargo nextest run --locked --offline --workspace -j 2 --no-fail-fast -E 'not binary(vm)'
+        run: |
+          set -euo pipefail
+          # The service identifies people by the kernel's socket credentials. UID 0
+          # controls the computer and cannot unlock a person's account.
+          if (( EUID == 0 )); then
+            test_home=$(mktemp -d)
+            trap 'rm -rf -- "$test_home"' EXIT
+            # The helper resolves the caller by uid. The permissions test needs a
+            # different caller from both root and nobody. This job has its own container.
+            useradd --system --user-group --home-dir "$test_home" --no-create-home --no-log-init unifi-ci
+            chown unifi-ci "$test_home"
+            export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="setpriv --reuid=unifi-ci --regid=unifi-ci --clear-groups --no-new-privs env HOME=$test_home"
+          fi
+          cargo nextest run --locked --offline --workspace -j 2 --no-fail-fast -E 'not binary(vm)'
 
       - name: Encode and decode both halves at 5120x1440
         run: |
