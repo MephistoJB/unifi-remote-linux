@@ -346,6 +346,32 @@ fn a_console_with_the_public_proxy_is_asked_on_port_443() {
 }
 
 #[test]
+fn a_link_that_leaves_out_the_cloud_signs_in_on_the_network_only() {
+    let setup = Setup::new();
+    let link = || {
+        let link = setup.mock.world(|world| {
+            world.hashed_ids = true;
+            world.console_schema = "2.0".into();
+            world.console_link(|invite| invite.features = 7)
+        });
+        // Real consoles announce the cloud and send neither `tek` nor `did`.
+        let kept: Vec<&str> = link
+            .split("%26")
+            .filter(|part| !part.starts_with("tek%3D") && !part.starts_with("did%3D"))
+            .collect();
+        assert_eq!(kept.len(), link.split("%26").count() - 2);
+        kept.join("%26")
+    };
+    assert_eq!(setup.done(Start::Link(&link())).0, CONSOLE);
+    assert_eq!(setup.mock.seen(LAN_IMPORT).len(), 1);
+    assert!(setup.mock.seen("/credential/confirm").is_empty());
+
+    setup.mock.fail(INFO, 1, Fault::Cut);
+    assert!(setup.account.sign_in(Start::Link(&link())).is_err());
+    assert!(setup.mock.seen(CLOUD_IMPORT).is_empty());
+}
+
+#[test]
 fn a_console_without_an_address_is_found_at_the_gateway() {
     let setup = Setup::new();
     setup
@@ -376,6 +402,40 @@ fn a_console_out_of_reach_imports_through_the_cloud() {
 }
 
 #[test]
+fn only_a_server_outage_allows_an_import_retry_in_the_cloud() {
+    for status in [401, 403, 499, 500, 503] {
+        let setup = Setup::new();
+        let link = setup.mock.world(|w| w.console_link(|_| {}));
+        setup
+            .mock
+            .fail(LAN_IMPORT, 1, Fault::Code(status, "DENIED".into()));
+        let result = setup.account.sign_in(Start::Link(&link));
+        assert_eq!(setup.mock.seen(LAN_IMPORT).len(), 1);
+        assert_eq!(
+            setup.mock.seen(CLOUD_IMPORT).len(),
+            usize::from(status >= 500),
+            "{status}"
+        );
+        match status {
+            403 => assert!(matches!(result, Err(Error::AppRefused { status: 403, .. }))),
+            500 | 503 => assert!(matches!(result, Ok(Step::Done { .. }))),
+            _ => assert!(matches!(result, Err(Error::Server { status:got,.. }) if got==status)),
+        }
+    }
+}
+
+#[test]
+fn a_console_that_refuses_the_app_during_discovery_gets_no_import() {
+    let setup = Setup::new();
+    let link = setup.mock.world(|w| w.console_link(|_| {}));
+    setup.mock.fail(INFO, 1, Fault::Code(403, "DENIED".into()));
+    let error = setup.account.sign_in(Start::Link(&link)).unwrap_err();
+    assert!(matches!(error, Error::AppRefused { status: 403, .. }));
+    assert!(setup.mock.seen(LAN_IMPORT).is_empty());
+    assert!(setup.mock.seen(CLOUD_IMPORT).is_empty());
+}
+
+#[test]
 fn another_console_at_the_address_gets_nothing() {
     let setup = Setup::new();
     let link = setup
@@ -387,6 +447,28 @@ fn another_console_at_the_address_gets_nothing() {
     let error = setup.account.sign_in(Start::Link(&link)).unwrap_err();
     assert_eq!(error, Error::JoinNetwork(None));
     assert!(setup.mock.seen(LAN_IMPORT).is_empty());
+}
+
+#[test]
+fn a_console_that_shows_only_the_hash_of_its_id_is_recognized() {
+    let setup = Setup::new();
+    let link = setup.mock.world(|world| {
+        world.hashed_ids = true;
+        world.console_schema = "2.0".into();
+        world.console_link(|invite| invite.features = 0)
+    });
+    let site = setup.done(Start::Link(&link));
+    assert_eq!(site.0, CONSOLE);
+    let check = |id| {
+        setup
+            .account
+            .check_console(&site, names::CONSOLE, id, false)
+    };
+    assert!(check(CONSOLE).is_ok());
+    assert!(matches!(
+        check("std-console-9999"),
+        Err(Error::OtherConsole(_))
+    ));
 }
 
 #[test]
@@ -515,17 +597,162 @@ fn an_invitation_by_code_is_not_confirmed() {
 }
 
 #[test]
-fn an_old_console_is_refused_on_the_network() {
-    let setup = Setup::new();
+fn an_old_console_signs_in_without_being_confirmed() {
+    for schema in ["2.0", ""] {
+        let setup = Setup::new();
+        setup
+            .mock
+            .world(|world| world.console_schema = schema.into());
+        let link = setup
+            .mock
+            .world(|world| world.console_link(|invite| invite.features = 0));
+        let site = setup.done(Start::Link(&link));
+        assert!(!setup.mock.world(|world| world.only_issued().confirmed));
+        assert_eq!(setup.mock.seen(LAN_IMPORT).len(), 1);
+        let services = setup.account.credential(&site).unwrap().services();
+        assert!(!services.vpn.is_empty());
+    }
+}
+
+#[test]
+fn a_hashed_invitation_still_checks_the_original_certificate_after_restart() {
+    let mut setup = Setup::new();
+    let invite = || {
+        setup.mock.world(|world| {
+            world.hashed_ids = true;
+            world.console_schema = "2.0".into();
+            world.console_link(|invite| invite.features = 0)
+        })
+    };
+    let link = invite();
+    setup.done(Start::Link(&link));
+    setup.mock.replace_console_certificate();
+    let next = invite();
+    setup.restart();
+    setup.account.take_events();
+    let result = setup.account.sign_in(Start::Link(&next));
+    assert!(matches!(result, Err(Error::CertificateChanged { .. })));
+    assert_eq!(setup.mock.seen(LAN_IMPORT).len(), 1);
+    let events = setup.account.take_events();
+    let [
+        Event::CertificateChanged {
+            console,
+            address,
+            offered,
+            ..
+        },
+    ] = &events[..]
+    else {
+        panic!("expected a certificate review");
+    };
+    assert_eq!(console, CONSOLE);
     setup
+        .account
+        .trust_certificate(console, *address, offered)
+        .unwrap();
+    assert_eq!(setup.done(Start::Link(&next)).0, CONSOLE);
+}
+
+#[test]
+fn a_damaged_or_unsupported_version_cannot_skip_confirmation() {
+    for schema in [
+        "garbage", "1.9", "2.x", "2.0.bad", "2.1x", "2.1.bad", "3.0.",
+    ] {
+        let setup = Setup::new();
+        let link = setup.mock.world(|world| {
+            world.console_schema = schema.into();
+            world.console_link(|invite| invite.features = 0)
+        });
+        let result = setup.account.sign_in(Start::Link(&link));
+        assert!(matches!(result, Err(Error::Answer(..))), "schema {schema}");
+        assert!(setup.account.status().is_empty());
+    }
+}
+
+#[test]
+fn a_disabled_cloud_feature_never_uses_spare_fields() {
+    let setup = Setup::new();
+    let original = setup
         .mock
-        .world(|world| world.console_schema = "2.0".into());
-    let link = setup
-        .mock
-        .world(|world| world.console_link(|invite| invite.features = 0));
-    let error = setup.account.sign_in(Start::Link(&link)).unwrap_err();
-    assert!(error.to_string().contains("too old"), "{error}");
-    assert!(setup.account.status().is_empty());
+        .world(|world| world.console_link(|i| i.features = 7));
+    let link = original.replace("ft%3D7", "ft%3D6");
+    assert!(original != link);
+    let account::Link::Console(parsed) = account::Link::parse(&link).unwrap() else {
+        panic!("expected a console")
+    };
+    assert!(parsed.cloud_http.is_none());
+    setup.mock.fail(INFO, 1, Fault::Cut);
+    assert!(matches!(
+        setup.account.sign_in(Start::Link(&link)),
+        Err(Error::JoinNetwork(None))
+    ));
+    assert!(setup.mock.seen(CLOUD_IMPORT).is_empty());
+}
+
+#[test]
+fn an_empty_cloud_pair_is_also_local_only() {
+    let setup = Setup::new();
+    let link = setup.mock.world(|w| w.console_link(|i| i.features = 7));
+    let link = link
+        .split("%26")
+        .map(|part| {
+            if part.starts_with("tek%3D") || part.starts_with("did%3D") {
+                &part[..6]
+            } else {
+                part
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("%26");
+    let account::Link::Console(parsed) = account::Link::parse(&link).unwrap() else {
+        panic!("expected a console")
+    };
+    assert!(parsed.cloud_http.is_none());
+    setup.done(Start::Link(&link));
+    assert_eq!(setup.mock.seen(LAN_IMPORT).len(), 1);
+    assert!(setup.mock.seen(CLOUD_IMPORT).is_empty());
+}
+
+#[test]
+fn a_partial_cloud_invitation_is_rejected_before_any_import() {
+    for missing in ["tek%3D", "did%3D"] {
+        let setup = Setup::new();
+        let link = setup
+            .mock
+            .world(|w| w.console_link(|i| i.features = 7))
+            .split("%26")
+            .filter(|part| !part.starts_with(missing))
+            .collect::<Vec<_>>()
+            .join("%26");
+        assert!(matches!(
+            setup.account.sign_in(Start::Link(&link)),
+            Err(Error::Link(..))
+        ));
+        assert!(setup.mock.seen(LAN_IMPORT).is_empty());
+        assert!(setup.mock.seen(CLOUD_IMPORT).is_empty());
+    }
+}
+
+#[test]
+fn modern_hashed_invites_and_unversioned_cloud_replies_still_need_confirmation() {
+    for (schema, offline) in [("2.1", false), ("2.2", false), ("", true)] {
+        let setup = Setup::new();
+        let link = setup.mock.world(|world| {
+            world.hashed_ids = true;
+            world.console_schema = schema.into();
+            world.console_link(|_| {})
+        });
+        if offline {
+            setup.mock.fail(INFO, 1, Fault::Cut);
+        }
+        setup.mock.fail("/credential/confirm", 1, Fault::Cut);
+        assert!(matches!(
+            setup.account.sign_in(Start::Link(&link)),
+            Err(Error::Unreachable(_))
+        ));
+        assert!(setup.account.status().is_empty());
+        assert_eq!(setup.mock.seen(CLOUD_IMPORT).len(), usize::from(offline));
+    }
 }
 
 #[test]
@@ -604,15 +831,14 @@ fn a_changed_certificate_is_refused_during_an_import() {
     let setup = Setup::new();
     setup.console();
     setup.mock.replace_console_certificate();
-    let link = setup
-        .mock
-        .world(|world| world.console_link(|invite| invite.features = 0));
+    let link = setup.mock.world(|world| world.console_link(|_| {}));
     let error = setup.account.sign_in(Start::Link(&link)).unwrap_err();
     assert!(
         matches!(error, Error::CertificateChanged { .. }),
         "{error:?}"
     );
     assert_eq!(setup.mock.seen(LAN_IMPORT).len(), 1);
+    assert!(setup.mock.seen(CLOUD_IMPORT).is_empty());
 }
 
 #[test]

@@ -44,7 +44,7 @@ const SIGN_OUT_LATER: Duration = Duration::from_secs(60 * 60);
 const MINUTE_MS: i64 = 60_000;
 /// Minutes before the end at which a person is warned.
 const WARNINGS: [i64; 2] = [20, 60];
-/// The oldest console answer that can be confirmed.
+/// The first console schema with an invitation confirmation step.
 const CONFIRMED_SINCE: (u32, u32) = (2, 1);
 
 const DEVICE: &str = "device";
@@ -708,10 +708,6 @@ impl Account {
         };
         let near = self.find_console(link, cancel).and_then(|(address, pin)| {
             let (user, parts) = import(Some((address, pin.clone())))?;
-            if version(&parts.2.schema_version) < CONFIRMED_SINCE {
-                let what = "the console's software is too old for this app";
-                return Err(Error::Answer(address.to_string(), what));
-            }
             Ok((user, parts, Some((address, pin))))
         });
         let (user, (key, cloud_key, answer), at) = match near {
@@ -737,6 +733,19 @@ impl Account {
             console_config_version,
             ..
         } = answer;
+        // Only the known legacy replies lack confirmation. A missing cloud version uses
+        // the current schema. Never interpret a damaged version as a legacy reply.
+        let confirmable = match schema_version.as_str() {
+            "2.0" => false,
+            "" => at.is_none(),
+            text if version(text).is_some_and(|v| v >= CONFIRMED_SINCE) => true,
+            _ => {
+                return Err(Error::Answer(
+                    link.cloud.to_string(),
+                    "unsupported console schema",
+                ));
+            }
+        };
         let record = SiteRecord {
             id: SiteId(String::new()),
             route: Route::Cloud {
@@ -760,12 +769,12 @@ impl Account {
         };
         let credential = record.credential()?;
         if let Some(expected) = &link.console
-            && *expected != credential.global.standard_id
+            && !names_console(expected, &credential.global.standard_id)
         {
             return Err(Error::OtherWorkspace);
         }
-        // Until the cloud has confirmed it, the import does not count and nothing is kept.
-        if version(&record.schema) >= CONFIRMED_SINCE && !link.by_code {
+        // For invitation links that need confirmation, save nothing until it succeeds.
+        if confirmable && !link.by_code {
             let pass = record.cloud_pass().ok_or(Error::Internal("no cloud"))?;
             self.client.confirm(&pass, &link.id, cancel)?;
         }
@@ -826,12 +835,20 @@ impl Account {
             if state.silent.contains_key(&address) {
                 return Err(Error::Unreachable(address.to_string()));
             }
-            let mut pins = state.pins.as_ref().ok_or(PINS_UNREADABLE)?.iter();
-            let known = pins.find(|pin| pin.address == address && pin.console == console);
-            known.map(|known| known.pin.clone())
+            // A link may name the same console by its public hash. Pins and trust
+            // prompts use the original id from the saved credential, even after restart.
+            state
+                .pins
+                .as_ref()
+                .ok_or(PINS_UNREADABLE)?
+                .iter()
+                .find(|pin| pin.address == address && names_console(console, &pin.console))
+                .cloned()
         };
-        match self.client.identify(address, public_proxy, known, cancel) {
-            Ok((identity, pin)) if identity.standard_id == console => Ok(pin),
+        let console = known.as_ref().map_or(console, |pin| pin.console.as_str());
+        let pin = known.as_ref().map(|known| known.pin.clone());
+        match self.client.identify(address, public_proxy, pin, cancel) {
+            Ok((identity, pin)) if names_console(&identity.standard_id, console) => Ok(pin),
             Ok(_) => Err(Error::OtherConsole(address)),
             Err(error) => {
                 let mut state = self.state();
@@ -1558,17 +1575,58 @@ fn keep_version(kept: &mut Value, new: Value) {
     }
 }
 
-/// `2.1` as numbers; anything else is older than every version.
-fn version(text: &str) -> (u32, u32) {
-    let mut parts = text.split('.').map(|part| part.parse().unwrap_or(0));
-    (parts.next().unwrap_or(0), parts.next().unwrap_or(0))
+/// Whether what a link or a console says in public stands for this console's id. Some show the id
+/// itself, others only its hash, and the credential always has the id.
+fn names_console(public: &str, id: &str) -> bool {
+    public == id || public == crypto::to_base64(&crypto::sha256(id.as_bytes()))
+}
+
+/// Compare major and minor only after validating every component.
+fn version(text: &str) -> Option<(u32, u32)> {
+    let mut parts = text.split('.').map(|part| {
+        if !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        part.parse::<u32>().ok()
+    });
+    let pair = (parts.next()??, parts.next()??);
+    parts.all(|part| part.is_some()).then_some(pair)
 }
 
 /// Whether an import on the network failed in a way the cloud would not mend.
 fn near_only(error: &Error) -> bool {
     match error {
         Error::Server { status, .. } => *status < 500,
-        Error::MovedToOrganization | Error::Cancelled | Error::Undecryptable => true,
+        Error::AppRefused { .. }
+        | Error::CertificateChanged { .. }
+        | Error::Storage(_)
+        | Error::MovedToOrganization
+        | Error::Cancelled
+        | Error::Undecryptable => true,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod schemas {
+    use super::*;
+    use proptest::prelude::*;
+    use proptest::test_runner::RngSeed;
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            rng_seed: RngSeed::Fixed(29),
+            failure_persistence: None,
+            ..ProptestConfig::with_cases(256)
+        })]
+
+        #[test]
+        fn numeric_versions_keep_their_order(major in 0u32..8, minor in 0u32..128, patch in any::<u16>()) {
+            let text = format!("{major}.{minor}.{patch}");
+            prop_assert_eq!(version(&text), Some((major, minor)));
+            prop_assert_eq!(version(&format!("{text}.")), None);
+            prop_assert_eq!(version(&format!("{text}.x")), None);
+            prop_assert_eq!(version(&format!("+{text}")), None);
+        }
     }
 }

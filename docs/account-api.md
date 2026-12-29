@@ -48,6 +48,10 @@ The per-user process may also use the library by itself, as the test program doe
 
 After an error the same step still waits, for 15 minutes in all, so a mistyped code can be corrected. Links, codes and passwords are secrets: read them from the input or the socket, never from arguments. A `Link::VpnSession` is not a sign-in; look with `Link::parse` first and give it to the VPN.
 
+On the local network, an invitation advertising cloud import without either cloud field can still reach the console directly. With just one field missing, the link is incomplete. A console may show the public hash of its id. The original id in the credential still identifies the site and its saved certificate. If the console refuses the app, the saved certificate changed or its record is unreadable, sign-in stops even if the invitation offers a cloud route.
+
+Schema 2.0 and local replies without a version have no confirmation step. For schema 2.1 and later, an invitation link requires confirmation before storage. An unversioned cloud response follows the current schema. A damaged version stops sign-in. Bare invitations by code keep their separate flow.
+
 ## Time and events
 
 Run one thread for each open account:
