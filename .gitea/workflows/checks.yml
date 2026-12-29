@@ -1,0 +1,94 @@
+name: UniFi Remote Linux
+
+on:
+  push:
+    branches: [main, 'queue/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_BUILD_JOBS: '2'
+  RUST_TEST_THREADS: '2'
+  RUSTUP_TOOLCHAIN: 1.100.1
+
+jobs:
+  checks:
+    name: Workspace and ultrawide video
+    runs-on: rust-1.98
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Check the tested commit
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff-tree --root --check HEAD
+
+      - name: Install desktop libraries and software codecs
+        timeout-minutes: 10
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          set -euo pipefail
+          as_root=()
+          if (( EUID != 0 )); then as_root=(sudo); fi
+          "${as_root[@]}" apt-get -o Acquire::Retries=3 -qq update
+          "${as_root[@]}" apt-get -o Acquire::Retries=3 -qq install --no-install-recommends -y \
+            cmake clang nasm pkgconf libwayland-dev libxkbcommon-dev libgtk-4-dev libadwaita-1-dev \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-tools \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
+          for plugin in x265enc h265parse avdec_h265; do
+            gst-inspect-1.0 "$plugin" >/dev/null
+          done
+
+      - name: Match the release toolchain
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal \
+              --component rustfmt --component clippy --no-self-update; then
+              break
+            fi
+            [ "$attempt" -lt 3 ] || exit 1
+            sleep "$((attempt * 5))"
+          done
+          test "$(rustc --version | cut -d' ' -f2)" = "$RUSTUP_TOOLCHAIN"
+          cargo fmt --all --check
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: ${{ runner.os }}-unifi-remote-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-unifi-remote-
+
+      - name: Check locked dependencies
+        run: |
+          set -euo pipefail
+          cargo fetch --locked
+          cargo deny --locked check
+
+      - name: Lint every workspace target
+        run: cargo clippy --locked --offline --workspace --all-targets -- -D warnings
+
+      # Both vm binaries operate on real network interfaces or mounts in tests/net-files-vm.
+      - name: Test the workspace with mock consoles
+        run: cargo nextest run --locked --offline --workspace -j 2 --no-fail-fast -E 'not binary(vm)'
+
+      - name: Encode and decode both halves at 5120x1440
+        run: |
+          set -euo pipefail
+          cargo test --locked --offline -p desktop --lib encode::tests::ultrawide_hevc_round_trip \
+            -- --ignored --exact | tee "$RUNNER_TEMP/ultrawide.log"
+          grep -Fq 'test result: ok. 1 passed;' "$RUNNER_TEMP/ultrawide.log"
