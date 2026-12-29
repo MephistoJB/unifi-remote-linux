@@ -40,6 +40,12 @@ fn main() {
     test.wired();
     test.wired_leaves_other_ports_alone();
     test.nothing_is_left();
+
+    // With autoconnect off, NetworkManager cannot mask a missing rollback.
+    sh("nmcli connection modify Home connection.autoconnect no");
+    let manual = Test::new();
+    manual.wifi_after_a_kill();
+    manual.nothing_is_left();
 }
 
 /// The credential of the mock's organization with this machine's networks in it.
@@ -523,6 +529,9 @@ impl Test {
             assert!(start.elapsed() < Duration::from_secs(3));
         });
         self.untouched("after a sign-out during an attempt");
+        wait_until("home again after cancellation", || {
+            connected("wlan0") == "Home"
+        });
         sh("kill -CONT $(cat /run/t/radius.pid)");
         ok("a sign-out ends an attempt that is running");
     }

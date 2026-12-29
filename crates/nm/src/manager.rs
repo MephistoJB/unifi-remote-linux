@@ -216,28 +216,37 @@ impl Nm {
         left: u64,
     ) -> Result<()> {
         let login = wanted.ca().is_some();
-        let before = device.active.as_ref().map(|active| active.profile.clone());
-        let back = |error| {
-            // The device was taken from another connection: give it back.
-            if let Some(before) = &before {
-                let _ = self.activate(before, &device.path);
+        let mut started = None;
+        let back = |error, started: Option<String>| {
+            // Restore a displaced connection unless someone has already taken the adapter.
+            // Compare activations, not profiles: the same profile can reconnect while we wait.
+            if let Some(before) = &device.active
+                && let Some(path) = started
+                && let Ok(current) =
+                    self.bus
+                        .get::<OwnedObjectPath>(&device.path, DEVICE, "ActiveConnection")
+                && !replaced(&path, current.as_str())
+            {
+                let _ = self.activate(&before.profile, &device.path);
             }
             Err(error)
         };
         if let Some(old) = &old
             && self.up_to_date(old, wanted, who)?
         {
-            return self.attempt(device, &old.path, login, left).or_else(back);
+            return self
+                .attempt(device, &old.path, login, left, &mut started)
+                .or_else(|e| back(e, started));
         }
         let trial = self.add(who, wanted, true)?;
         let worked = self
-            .attempt(device, &trial.path, login, left)
+            .attempt(device, &trial.path, login, left, &mut started)
             .and_then(|()| self.keep(who, wanted, &trial));
         match worked {
             Ok(()) => old.map_or(Ok(()), |old| self.delete(&old)),
             Err(error) => {
                 self.delete(&trial)?;
-                back(error)
+                back(error, started)
             }
         }
     }
@@ -634,8 +643,25 @@ impl Nm {
     /// is set again.
     fn let_go(&self, device: &Device) {
         let end = Instant::now() + LET_GO;
-        let state = || self.bus.get::<u32>(&device.path, DEVICE, "State");
-        while state().is_ok_and(|state| state > IDLE) && Instant::now() < end {
+        let Some(departing) = &device.active else {
+            return;
+        };
+        while Instant::now() < end {
+            let Ok(state) = self.bus.get::<u32>(&device.path, DEVICE, "State") else {
+                return;
+            };
+            if state <= IDLE {
+                break;
+            }
+            let Ok(current) =
+                self.bus
+                    .get::<OwnedObjectPath>(&device.path, DEVICE, "ActiveConnection")
+            else {
+                return;
+            };
+            if replaced(&departing.path, current.as_str()) {
+                return;
+            }
             sleep(LOOK);
         }
         // An adapter that was unplugged meanwhile needs nothing.
@@ -768,7 +794,14 @@ impl Nm {
     }
 
     /// Connects with a profile and waits for the end of it, one way or the other.
-    fn attempt(&self, device: &Device, profile: &str, login: bool, left: u64) -> Result<()> {
+    fn attempt(
+        &self,
+        device: &Device,
+        profile: &str,
+        login: bool,
+        left: u64,
+        started: &mut Option<String>,
+    ) -> Result<()> {
         let mut watch = Watch {
             states: self.bus.device_states(&device.path)?,
             sign_ins: self.bus.sign_ins()?,
@@ -778,7 +811,7 @@ impl Nm {
             login,
             reason: 0,
         };
-        let active = self.activate(profile, &device.path)?;
+        let active = started.insert(self.activate(profile, &device.path)?);
         let end = Instant::now() + CONNECT;
         let stop = |error| {
             if let Ok(path) = zbus::ObjectPath::try_from(active.as_str()) {
@@ -790,7 +823,7 @@ impl Nm {
         };
         loop {
             sleep(LOOK);
-            let state = self.bus.get::<u32>(&active, ACTIVE, "State");
+            let state = self.bus.get::<u32>(active, ACTIVE, "State");
             watch.look(&self.bus, &device.interface);
             match state {
                 Ok(ACTIVATED) => return Ok(()),
@@ -863,6 +896,21 @@ impl Watch {
             _ => Error::TimedOut,
         }
     }
+}
+
+/// The adapter can go straight from deactivating to a new connection between polls.
+/// "/" while deactivating still belongs to the teardown, so wait for idle in that case.
+fn replaced(departing: &str, current: &str) -> bool {
+    current != NOTHING && current != departing
+}
+
+#[test]
+fn a_replacement_does_not_have_to_disconnect_before_cleanup_finishes() {
+    let old = "/org/freedesktop/NetworkManager/ActiveConnection/45";
+    let new = "/org/freedesktop/NetworkManager/ActiveConnection/46";
+    assert!(!replaced(old, old));
+    assert!(!replaced(old, "/"));
+    assert!(replaced(old, new));
 }
 
 fn is_gone(error: &Error) -> bool {
