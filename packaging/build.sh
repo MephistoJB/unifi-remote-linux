@@ -108,12 +108,12 @@ if PKG_CONFIG_LIBDIR=/usr/lib/$triplet/pkgconfig:/usr/share/pkgconfig pkg-config
     control unifi-remote-desktop "unifi-remote (= $version), $libraries, gstreamer1.0-pipewire, gstreamer1.0-gl, gstreamer1.0-plugins-base, gstreamer1.0-plugins-bad, pkexec, xwayland" \
         "Recommends: gstreamer1.0-plugins-ugly
 Suggests: gstreamer1.0-plugins-extra" \
-        "settings window for unifi-remote, and the GNOME desktop in it (unofficial)
+        "settings and remote desktop for GNOME and Hyprland (unofficial)
  The parts of unifi-remote for a computer with a desktop. A window and a tray
  icon set it up, show who is connected, and sign in to UniFi sites for VPN, WiFi
- and drives, all without a terminal. On GNOME with Wayland a viewer also sees and
- controls the desktop of the person who is signed in, and that person is asked
- before a UniFi site may see it. Not made or supported by Ubiquiti."
+ and drives, all without a terminal. Remote Desktop supports GNOME on Wayland
+ and Hyprland. Screen sharing by invitation requires GNOME.
+ This package is independent of Ubiquiti."
     echo /etc/xdg/autostart/$id.Tray.desktop > "$root/DEBIAN/conffiles"
     install -m 755 packaging/prerm-desktop "$root/DEBIAN/prerm"
     pack unifi-remote-desktop

@@ -35,8 +35,23 @@ const HELPER_SOCKET: i32 = 3;
 /// How long a source gets to release its keys and leave.
 const PATIENCE: Duration = Duration::from_secs(6);
 
-/// The program of the one desktop that the helper can show.
-const GNOME: &str = "gnome-shell";
+/// The agent and helper must agree on which lock screen a viewer will see.
+/// A system service cannot pick between two compositors under the same uid.
+#[derive(Debug, PartialEq, Eq)]
+enum Display {
+    Gnome,
+    Hyprland,
+    Other,
+}
+
+fn display(gnome: bool, hyprland: bool) -> Result<Display, &'static str> {
+    match (gnome, hyprland) {
+        (true, true) => Err("both GNOME and Hyprland are running for this user"),
+        (true, false) => Ok(Display::Gnome),
+        (false, true) => Ok(Display::Hyprland),
+        (false, false) => Ok(Display::Other),
+    }
+}
 
 /// Whether this person has a program of that name running.
 fn runs(name: &str, person: Uid) -> bool {
@@ -68,6 +83,18 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// Hyprland shows its own lock screen. A viewer with control may unlock
+    /// it without ever passing through our password page. Keep this request
+    /// if control is later revoked or the helper is replaced.
+    pub fn remember_lock(&self, control: bool, relock: &mut Option<Desktop>) {
+        if control
+            && let Self::Desktop(desktop) = self
+            && desktop.locked
+        {
+            relock.get_or_insert_with(|| desktop.clone());
+        }
+    }
+
     pub fn name(&self) -> &'static str {
         match self {
             Self::Console => "console",
@@ -87,11 +114,14 @@ impl Sources {
                 Err("this computer has no program that can show its desktop")
             }
             SourceChoice::Auto | SourceChoice::Desktop => {
-                let shows = |desktop: &Desktop| helper && runs(GNOME, desktop.user.uid);
-                match self.logind.desktop().filter(shows) {
-                    None => Ok(Kind::Console),
-                    Some(desktop) if desktop.locked => self.lock_page(desktop),
-                    Some(desktop) => Ok(Kind::Desktop(desktop)),
+                let Some(desktop) = self.logind.desktop().filter(|_| helper) else {
+                    return Ok(Kind::Console);
+                };
+                let uid = desktop.user.uid;
+                match display(runs("gnome-shell", uid), runs("Hyprland", uid))? {
+                    Display::Other => Ok(Kind::Console),
+                    Display::Gnome if desktop.locked => self.lock_page(desktop),
+                    Display::Gnome | Display::Hyprland => Ok(Kind::Desktop(desktop)),
                 }
             }
         }
@@ -375,6 +405,37 @@ mod tests {
             user: User::from_uid(Uid::effective()).unwrap().unwrap(),
             locked,
         }
+    }
+
+    #[test]
+    fn the_service_does_not_guess_which_desktop_to_control() {
+        assert_eq!(display(true, false), Ok(Display::Gnome));
+        assert_eq!(display(false, true), Ok(Display::Hyprland));
+        assert_eq!(display(false, false), Ok(Display::Other));
+        assert!(display(true, true).is_err());
+    }
+
+    #[test]
+    fn a_controlled_locked_desktop_is_relocked_even_after_control_is_revoked() {
+        let mut relock = None;
+        let locked = Kind::Desktop(me(true));
+        for kind in [
+            Kind::Console,
+            Kind::Desktop(me(false)),
+            Kind::LockPage(me(true)),
+        ] {
+            kind.remember_lock(true, &mut relock);
+            assert!(relock.is_none());
+        }
+        locked.remember_lock(false, &mut relock);
+        assert!(relock.is_none());
+        locked.remember_lock(true, &mut relock);
+        locked.remember_lock(false, &mut relock);
+        assert_eq!(relock.as_ref().unwrap().session, "1");
+        let mut another = me(true);
+        another.session = "2".into();
+        Kind::Desktop(another).remember_lock(true, &mut relock);
+        assert_eq!(relock.unwrap().session, "1");
     }
 
     // Says one event and one frame, then waits for "stop" and writes down what it was given.

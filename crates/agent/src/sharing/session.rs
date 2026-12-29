@@ -413,6 +413,7 @@ impl Session {
         }
         // The page takes a password, which is no control of the desktop.
         let page = matches!(self.kind, Kind::LockPage(_));
+        self.kind.remember_lock(self.controlled, &mut self.relock);
         self.command(start(page || self.controlled));
         self.command(Command::Viewport {
             size: Some(LARGEST),

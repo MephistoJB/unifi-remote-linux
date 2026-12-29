@@ -1480,14 +1480,14 @@ fn switches(setup: &Setup, _: &mut Window) -> Outcome {
     Ok(format!("48 switches; {}", sizes.join(", ")))
 }
 
-/// The middle of the violet mark in a picture, as fractions of it.
+/// The middle of the green mark in a picture, as fractions of it.
 fn mark(picture: &Picture) -> Option<(f64, f64)> {
     let (mut x, mut y, mut count) = (0.0, 0.0, 0.0);
     for row in 0..picture.height {
         for column in 0..picture.width {
             let pixel = &picture.data[row * picture.stride + column * 3..][..3];
-            // Its edges blend with what is beside them, evenly on all sides.
-            if (90..170).contains(&pixel[0]) && pixel[1] < 60 && pixel[2] > 200 {
+            // The bright channel separates it from the background. Discard the cursor.
+            if pixel[1] > 160 && pixel[0] < 115 && pixel[2] < 115 {
                 x += column as f64 + 0.5;
                 y += row as f64 + 0.5;
                 count += 1.0;
@@ -1565,8 +1565,12 @@ fn aim(setup: &Setup, _: &mut Window) -> Outcome {
     for layout in layouts {
         lay_out(layout)?;
         act(
-            "global.mark = new imports.gi.St.Widget({style: 'background-color: #8000ff', width: 24, height: 24}); \
-               Main.uiGroup.add_child(global.mark)",
+            // Keep the test window and wallpaper out of the search for the mark.
+            "global.backdrop = new imports.gi.St.Widget({style: 'background-color: #202020', \
+                 width: global.stage.width, height: global.stage.height}); \
+             Main.uiGroup.add_child(global.backdrop); \
+             global.mark = new imports.gi.St.Widget({style: 'background-color: #00ff00', width: 24, height: 24}); \
+             Main.uiGroup.add_child(global.mark)",
         );
         let places = numbers(&shell(
             "Main.layoutManager.monitors.map(m => [m.x, m.y, m.width, m.height].join()).join(' ')",
@@ -1607,7 +1611,7 @@ fn aim(setup: &Setup, _: &mut Window) -> Outcome {
             })?;
         }
         helper.stop()?;
-        act("global.mark.destroy()");
+        act("global.mark.destroy(); global.backdrop.destroy()");
         result.push(format!(
             "{places:?} {}: at most {worst:.2} off",
             sizes.join(", ")

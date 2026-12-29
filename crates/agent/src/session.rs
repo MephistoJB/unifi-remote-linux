@@ -665,10 +665,12 @@ impl Running<'_> {
             Kind::Console | Kind::LockPage(_) => None,
         }
         .unwrap_or_default();
+        let control = self.may(Operation::Control);
+        self.kind.remember_lock(control, &mut self.relock);
         let start = match self.kind {
             Kind::Desktop(_) => Command::Start {
-                control: self.may(Operation::Control),
-                clipboard: self.may(Operation::Control) && self.may(Operation::Clipboard),
+                control,
+                clipboard: control && self.may(Operation::Clipboard),
                 codec,
             },
             // These stay when the viewer may control again, and get no input until then.

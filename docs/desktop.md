@@ -1,12 +1,12 @@
 # The desktop source
 
-`unifi-remote-agent-desktop` (`crates/desktop`) shows and controls a signed-in user's GNOME desktop. The service starts it as that user, with one end of a socket pair as file descriptor 3, and speaks the messages of `crates/source` with it.
+`unifi-remote-agent-desktop` (`crates/desktop`) shows and controls a signed-in user's GNOME or Hyprland desktop. The service starts it as that user, with one end of a socket pair as file descriptor 3, and speaks the messages of `crates/source` with it.
 
-Everything measured here was measured on 2026-12-22 on Ubuntu 26.10 (GNOME Shell 51.0, GStreamer 1.28.7, PipeWire 1.6.8, RTX 4070 Ti SUPER, an AMD integrated GPU), in a private headless GNOME Shell with a virtual monitor. It has not run on a real monitor yet.
+The GNOME measurements below are from 2026-12-22 on Ubuntu 26.10 (GNOME Shell 51.0, GStreamer 1.28.7, PipeWire 1.6.8, RTX 4070 Ti SUPER, an AMD integrated GPU), in a private headless GNOME Shell with a virtual monitor.
 
 ## Starting it
 
-It needs `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS` and `HOME` from the user's session, and `WAYLAND_DISPLAY` if that is not `wayland-0`. `--monitor` takes `primary`, `all` or a connector such as `DP-1`, `--list-monitors` names them, and `--encoder <name>` allows only one encoder.
+It needs `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS` and `HOME` from the user's session. On GNOME set `WAYLAND_DISPLAY` if it differs from `wayland-0`. `--monitor` takes `primary`, `all` or a connector such as `DP-1`, `--list-monitors` names them, and `--encoder <name>` allows only one encoder.
 
 On Ubuntu it needs the packages `gstreamer1.0-pipewire`, `gstreamer1.0-gl`, `gstreamer1.0-plugins-base` and `gstreamer1.0-plugins-bad` (NVENC, OpenH264 and the stream parsers); `gstreamer1.0-plugins-extra` adds VA-API and `gstreamer1.0-plugins-ugly` adds x264. Building needs `libgstreamer1.0-dev`, `libgstreamer-plugins-base1.0-dev`, `libwayland-dev` and `libxkbcommon-dev`, and `libgtk-4-dev` for the windows of screen sharing; a build against GStreamer 1.26 on Debian trixie runs here.
 
@@ -24,7 +24,24 @@ At the start each codec is tried with five small pictures, and `Codecs` lists th
 
 `Ended` has the reason `screenLocked`, `stoppedOnDesktop` (someone pressed Stop in the top bar) or `sessionEnded`. `Failed` has the code `captureUnavailable` or `encoderUnavailable`.
 
-## A locked screen
+## Hyprland
+
+The helper reads `$XDG_RUNTIME_DIR/hypr/*/hyprland.lock` and checks the process and socket. Set `WAYLAND_DISPLAY` to choose between running instances. It uses Wayland screencopy v3 with the cursor and shared memory, without a portal or picker. Tested on Hyprland 0.56.2 and 0.57.2. Hyprland must allow capture and, for control, the virtual keyboard. The first physical output from the left is primary. `all` packs the native pictures side by side, omitting gaps, then scales the result to fit.
+
+Control uses a virtual pointer bound to each output and a virtual keyboard with the compositor's keymap. A temporary map types missing symbols. The clipboard uses `ext-data-control-v1` for text and ignores its own offers and those marked `x-kde-passwordManagerHint`. A view-only start with clipboard off creates neither virtual devices nor a clipboard reader.
+
+Hyprland presents its own lock screen. A viewer with control can type there. If logind reported a locked session when control began, the agent asks logind to lock the same session again on disconnect. This needs a lock program that publishes the locked state and handles logind lock requests. [Hyprland can honor an idle inhibitor on an unmapped surface](https://github.com/hyprwm/Hyprland/blob/v0.56.2/src/managers/input/IdleInhibitor.cpp).
+
+An isolated Arch guest with Hyprland 0.57.2 ran Omarchy’s lock service and its password PAM policy. The helper started locked, received keyboard input, and streamed the desktop again after a successful unlock. This tested the helper directly. Check automatic relocking and access through Site Manager on your installation.
+
+On the first frame of each output, the helper logs the selected shared memory format and any DMA-BUF format offered by the compositor. An offer alone tells you nothing about where the picture was encoded. Check the separate `desktop capture`, `encoder` and `encoder-input` fields for the negotiated path. The Hyprland backend copies through system memory even with hardware encoding.
+
+To check live capture, the following example requests H.264 with control and clipboard off. It decodes locally with FFmpeg, discards the pictures and reports frame rate, helper CPU use and the time from the start of encoding to receipt by the local client. These timings exclude capture, network transport and display. The last two arguments are the view and seconds to measure.
+
+    cargo build --release -p desktop --bins --example view_only
+    target/release/examples/view_only target/release/unifi-remote-agent-desktop primary 10
+
+## A locked screen on GNOME
 
 GNOME closes every remote session when the screen locks and refuses new ones until it is unlocked. So there is no picture of the lock screen and nothing can be typed into it.
 
@@ -93,7 +110,7 @@ A keyframe on request takes 2.4 ms at 1920x1080 and 7 ms at 3840x2160.
 
 Keys go in by their place on the keyboard, so the layout of the desktop decides what they type. Positions were exact to the pixel at 96 places, at scales 1, 1.5 and 2.
 
-`text` is typed as characters. One that the layout lacks is entered by its number (Ctrl+Shift+U), which works in GTK programs and wherever IBus does, and takes about 0.1 s. That needs Latin letters on the layout in use: with a Russian layout, for example, only the characters on that layout are typed, and the rest are left out and counted in the log.
+On GNOME, `text` is typed as characters. One that the layout lacks is entered by its number (Ctrl+Shift+U), which works in GTK programs and wherever IBus does, and takes about 0.1 s. That needs Latin letters on the layout in use: with a Russian layout, for example, only the characters on that layout are typed, and the rest are left out and counted in the log.
 
 `CtrlAltDel` presses those keys. Whether a dialog appears cannot be seen from here, so `shown` only means that input is on.
 
@@ -107,11 +124,11 @@ Browsers leave these keys to the page, and GNOME 51 and Ubuntu's settings for it
 
 The service catches the keys (`crates/agent/src/shortcut.rs`). It keeps Ctrl, Alt and Shift back until the next key, click or turn of the wheel shows what they are for, or for 700 ms at most, and then passes them on in the order they were pressed. Of the shortcut itself the desktop gets nothing. Modifiers it already knew of are let go before the view changes.
 
-All of them is one stream from Mutter's `RecordArea`, over the rectangle that covers the monitors, scaled down to fit the viewer and the negotiated video limits. With monitors of different scales Mutter draws the picture at the largest one. A position from the viewer is turned into a monitor and a pixel on it. It goes in through a stream of that monitor, which is in the same session and whose pictures nobody takes, because the area's own stream rounds positions to whole units of the desktop. Where no monitor is, the nearest one counts.
+On GNOME, `all` is one stream from Mutter's `RecordArea`, over the rectangle that covers the monitors, scaled down to fit the viewer and the negotiated video limits. With monitors of different scales Mutter draws the picture at the largest one. A position from the viewer is turned into a monitor and a pixel on it. It goes in through a stream of that monitor, which is in the same session and whose pictures nobody takes, because the area's own stream rounds positions to whole units of the desktop. Where no monitor is, the nearest one counts.
 
 GNOME holds up a pointer that crosses from one monitor to another beside the top bar, also one that is told where to go. So on the way to another monitor the pointer first goes to a place clear of the edges.
 
-Changing the view opens a new session with Mutter and takes 0.38 to 0.48 s. When monitors come, go or move, the picture follows in 1.1 to 1.2 s. If the monitor shown is gone, the primary is shown until it is back.
+On GNOME, changing the view opens a new session with Mutter and takes 0.38 to 0.48 s. When monitors come, go or move, the picture follows in 1.1 to 1.2 s. If the monitor shown is gone, the primary is shown until it is back.
 
 Two monitors of 2560x1440 in one picture, sent as 3840x1080, against one of them, with `nvh264enc` at 60 pictures a second:
 

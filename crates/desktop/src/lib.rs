@@ -1,9 +1,10 @@
-//! The user's GNOME desktop as a screen source: Mutter's screen cast through PipeWire, encoded by
-//! GStreamer, and Mutter's remote desktop session for keys, pointer and clipboard.
+//! The signed-in user's desktop as a screen source, encoded by GStreamer.
 
 mod capture;
 mod clipboard;
+mod compositor;
 mod encode;
+mod hyprland;
 mod input;
 mod keymap;
 mod keys;
@@ -12,11 +13,11 @@ mod mutter;
 mod pace;
 
 use capture::{Capture, Memory};
+use compositor::{Bus, Fault, Session, Signal};
 use encode::{Encoder, Way, Working};
 use gstreamer as gst;
 use input::Input;
 use monitors::Shot;
-use mutter::{Bus, Fault, Session, Signal};
 use pace::{Turns, Viewport};
 use signal_hook::consts::{SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
@@ -56,7 +57,7 @@ pub(crate) enum Msg {
     /// The service closed its side, or the program was told to end.
     ServiceGone,
     Written,
-    Mutter(Signal),
+    Signal(Signal),
     Captured {
         number: u64,
     },
@@ -296,7 +297,7 @@ impl Out {
     }
 }
 
-/// The session with Mutter and what hangs on it. A changed monitor replaces all of it.
+/// The desktop session and what hangs on it. A changed monitor replaces all of it.
 struct Cast {
     // Dropped in this order: keys are let go before the session stops.
     input: Option<Input>,
@@ -503,7 +504,7 @@ impl<'a> Desktop<'a> {
             Msg::Command(command) => return self.obey(command),
             Msg::ServiceGone => return Err(End::Asked),
             Msg::Written => {}
-            Msg::Mutter(signal) => return self.hear_mutter(signal),
+            Msg::Signal(signal) => return self.hear_signal(signal),
             Msg::Captured { number } if number == self.capture_number => {
                 if let Some(sample) = self.cast.capture.as_ref().and_then(Capture::take) {
                     self.picture = Some(sample);
@@ -553,7 +554,12 @@ impl<'a> Desktop<'a> {
             Command::SetClipboard { text } => {
                 if self.allowed.clipboard {
                     self.pasted = text.into();
-                    if let Err(error) = self.cast.session.remote().offer(&clipboard::TYPES) {
+                    if let Err(error) = self
+                        .cast
+                        .session
+                        .remote()
+                        .offer(&clipboard::TYPES, self.pasted.clone())
+                    {
                         eprintln!("cannot set the clipboard: {error}");
                     }
                 }
@@ -579,7 +585,7 @@ impl<'a> Desktop<'a> {
         }
     }
 
-    fn hear_mutter(&mut self, signal: Signal) -> Result<(), End> {
+    fn hear_signal(&mut self, signal: Signal) -> Result<(), End> {
         let ours = |path: &str| path == self.cast.session.path();
         match signal {
             Signal::Closed { session } if ours(&session) => return Err(self.why_closed()),
@@ -587,7 +593,10 @@ impl<'a> Desktop<'a> {
                 return self.reopen("the monitor's stream closed");
             }
             Signal::Node { stream, node } if stream == self.cast.session.stream() => {
-                self.cast.node = Some(node);
+                self.cast.node = node;
+                if node.is_none() {
+                    self.memory = Memory::Main;
+                }
                 return self.start_capture(node);
             }
             Signal::CapsLock { session, on } if ours(&session) => {
@@ -601,11 +610,17 @@ impl<'a> Desktop<'a> {
                 ours: false,
             } if ours(&session) => {
                 if let Some(mime) = clipboard::readable(&types) {
-                    clipboard::fetch(self.cast.session.remote(), mime, self.to.clone());
+                    self.cast
+                        .session
+                        .remote()
+                        .selection_read(mime, self.to.clone());
                 }
             }
             Signal::SelectionTransfer { session, serial } if ours(&session) => {
-                clipboard::deliver(self.cast.session.remote(), serial, self.pasted.clone());
+                self.cast
+                    .session
+                    .remote()
+                    .selection_write(serial, self.pasted.clone());
             }
             Signal::MonitorsChanged => {
                 self.look_at_monitors = Some(Instant::now() + MONITORS_SETTLE);
@@ -625,12 +640,16 @@ impl<'a> Desktop<'a> {
         })
     }
 
-    fn start_capture(&mut self, node: u32) -> Result<(), End> {
+    fn start_capture(&mut self, node: Option<u32>) -> Result<(), End> {
         self.number += 1;
         self.capture_number = self.number;
         // The old one goes first: both would compete for the stream.
         self.cast.capture = None;
-        match Capture::start(node, self.memory, self.number, self.to.clone()) {
+        match self
+            .cast
+            .session
+            .capture(node, self.memory, self.number, self.to.clone())
+        {
             Ok(capture) => {
                 self.cast.capture = Some(capture);
                 Ok(())
@@ -640,7 +659,9 @@ impl<'a> Desktop<'a> {
     }
 
     fn follow_monitors(&mut self) -> Result<(), End> {
-        if monitors::shot(&self.bus.monitors()?, &self.view).as_ref() == Some(&self.cast.shot) {
+        if self.bus.shot(&self.view)?.as_ref() == Some(&self.cast.shot)
+            && self.cast.session.current()
+        {
             return Ok(());
         }
         self.reopen("the monitors changed")
@@ -747,7 +768,7 @@ impl<'a> Desktop<'a> {
         self.fresh = false;
         self.cast.opened = Instant::now();
         match self.cast.node {
-            Some(node) => self.start_capture(node),
+            Some(node) => self.start_capture(Some(node)),
             None => Ok(()),
         }
     }
@@ -831,9 +852,10 @@ impl<'a> Desktop<'a> {
 }
 
 fn open(bus: &Bus, view: &View, allowed: Allowed) -> Result<Cast, End> {
-    let shot = monitors::shot(&bus.monitors()?, view)
+    let shot = bus
+        .shot(view)?
         .ok_or_else(|| End::Failed(NO_CAPTURE, "there is no monitor".into()))?;
-    let session = Session::open(bus, &shot, allowed.clipboard)?;
+    let session = Session::open(bus, &shot, allowed.control, allowed.clipboard)?;
     let input = allowed
         .control
         .then(|| Input::start(session.remote(), shot.clone(), session.caps_lock()))

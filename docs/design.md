@@ -10,10 +10,10 @@ One Rust binary, `unifi-remote-agent`, run as a systemd system service. It holds
 
 | Source | When | Picture | Input |
 |---|---|---|---|
-| `desktop` | a graphical session is active on the seat (GNOME on Wayland first) | Mutter's screen cast through PipeWire, encoded by GStreamer (NVENC, VA-API, then x264 or OpenH264) | Mutter's remote desktop interface |
+| `desktop` | a signed-in GNOME Wayland or Hyprland session on the active seat | PipeWire on GNOME or Wayland screencopy on Hyprland, encoded by GStreamer | Mutter on GNOME or virtual keyboard and pointer on Hyprland |
 | `console` | otherwise, and always on a machine without a desktop | a terminal drawn by the agent and encoded with OpenH264 | keys become terminal input |
 
-The desktop source runs in a helper process as the signed-in user (same binary, `helper-desktop`), started by the service, talking over a socket pair: encoded frames up, input and targets down. The console source starts `/bin/login` on a new pseudo-terminal, so the machine asks for a user and password exactly as its own console does, and hangs that login up when the session ends. The terminal's columns and rows follow the viewer's window.
+The desktop source runs in a helper process as the signed-in user (`unifi-remote-agent-desktop`), started by the service, talking over a socket pair: encoded frames up, input and targets down. The console source starts `/bin/login` on a new pseudo-terminal, so the machine asks for a user and password exactly as its own console does, and hangs that login up when the session ends. The terminal's columns and rows follow the viewer's window.
 
 ## One app for everything UniFi Endpoint does
 
@@ -61,6 +61,8 @@ The window is called "Unofficial UniFi Remote", because the app menu shows a nam
 It uses GTK 4 with libadwaita, because Ubuntu 24.04 and later, Debian 13 and Arch have both as system libraries, so the program needs nothing of its own beside them, looks at home on GNOME, follows light and dark, and is read by screen readers. Qt would fit KDE better but needs C++ in the build, a web view is far larger, and the toolkits written in Rust draw a look of their own and are weaker with screen readers.
 
 ## A locked screen
+
+Hyprland keeps the session open and draws its own lock screen. Only a viewer with control can type there. If the remote session began with the desktop locked and control was granted, the agent requests a lock on disconnect. The desktop must report locks and act on logind requests. Screen sharing by invitation remains GNOME-only.
 
 GNOME ends a program's remote session when the screen locks. Remote Desktop is mostly wanted when nobody is there, so a locked screen cannot be a dead end. When the helper reports `screenLocked`, the service keeps the viewer connected and shows its own page, drawn like the text console: the computer's name, "The screen is locked", and a password box for the signed-in user. The service checks the password through PAM (service file `unifi-remote-agent`, with its own limit on tries), asks logind to unlock that session, and starts the desktop source again. A wrong password never unlocks, and what is typed is never logged. The screen locks again when the viewer leaves, if it was locked when they came. The same page covers a session that is locked when the viewer connects. At a login screen with nobody signed in, the text console's login is offered, because a graphical login needs the display manager's help.
 

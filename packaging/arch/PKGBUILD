@@ -17,7 +17,7 @@ _unpack() {
 
 package_unifi-remote() {
     pkgdesc="Open this computer from UniFi Site Manager (unofficial)"
-    depends=(glibc pam systemd util-linux)
+    depends=(glibc libgcc libstdc++ pam systemd util-linux)
     optdepends=('polkit: lets a member of wheel use it without sudo'
                 'networkmanager: WiFi and wired sign-in'
                 'nftables: split VPN'
@@ -32,10 +32,10 @@ package_unifi-remote() {
 }
 
 package_unifi-remote-desktop() {
-    pkgdesc="Settings window for unifi-remote, and the GNOME desktop in UniFi Site Manager (unofficial)"
-    depends=("unifi-remote=$pkgver-$pkgrel" glibc gcc-libs glib2 gstreamer gst-plugins-base gst-plugins-base-libs
+    pkgdesc="Settings and Remote Desktop for GNOME and Hyprland in UniFi Site Manager (unofficial)"
+    depends=("unifi-remote=$pkgver-$pkgrel" glibc libgcc libstdc++ glib2 gstreamer gst-plugins-base gst-plugins-base-libs
              gst-plugins-bad gst-plugin-pipewire gtk4 hicolor-icon-theme libadwaita libx11 libxkbcommon
-             pango polkit wayland xorg-xwayland)
+             pango polkit wayland xorg-xwayland procps-ng)
     optdepends=('gst-plugins-ugly: H.264 with x264')
     backup=(etc/xdg/autostart/org.unifi-remote-linux.Window.Tray.desktop)
     install=unifi-remote-desktop.install
