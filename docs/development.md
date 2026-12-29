@@ -12,9 +12,26 @@ To install what you built, copy `dist` and `packaging/install.sh` to the compute
 
     sudo UNIFI_REMOTE_FROM=./dist sh install.sh
 
+## Omarchy
+
+Build on x86-64 Arch with Omarchy and Quickshell. The native package combines the service, desktop helper, settings window and widget. It conflicts with the standard `unifi-remote` and `unifi-remote-desktop` packages. Review any proposed replacements in pacman.
+
+Install the build tools and the dependencies in [the PKGBUILD](../packaging/omarchy/PKGBUILD). For example, on a current Arch installation with the standard system libraries:
+
+    sudo pacman -S --needed base-devel rust cmake clang nasm pkgconf glib2 gstreamer gst-plugins-base gst-plugins-base-libs gst-plugins-bad gst-plugin-pipewire gtk4 hicolor-icon-theme libadwaita libx11 libxkbcommon pango polkit wayland jq procps-ng xdg-utils
+
+Run the build as an ordinary user from the repository root. No Debian packages or `install.sh` are needed. If the directory holds several versions, give pacman only the file you just built.
+
+    packaging/omarchy/build.sh
+    sudo pacman -U dist/unifi-remote-omarchy-*-x86_64.pkg.tar.zst
+    sudo unifi-remote setup
+
+Run `unifi-remote-bar` without sudo in each Omarchy session that wants the widget. Running it again reuses the same link. It leaves an existing plugin from another installation alone. Use `unifi-remote-bar --remove` in those sessions before `sudo pacman -R unifi-remote-omarchy`. Removing the package keeps your settings.
+
 ## Tests
 
 - Run `cargo test --locked --workspace` as an ordinary user. Account tests use Unix socket credentials, and the service refuses personal unlocks from root. Accounts, VPN and cloud requests use `crates/mock-console`, a stand-in for a UniFi site.
+- Run `bash tests/omarchy/run.sh` with jq to check the widget manifest, repeat installs, failed changes and removal in a temporary configuration directory. Forge runs this with a stand-in for the Omarchy bar.
 - `tests/e2e` runs whole sessions between the agent, a stand-in relay (`tests/mock`) and a browser.
 - `tests/vm` installs the packages in virtual machines: Debian 13, Ubuntu 26.10 and Arch Linux, and the text console of Debian 13 on arm64.
 
@@ -28,4 +45,4 @@ The ultrawide browser test in `tests/e2e/root.mjs` supplies a capable AV1 answer
 
 No test contacts Ubiquiti's servers. Where the code or the tests speak of the specification, they mean the author's own notes on how a client talks to a UniFi site.
 
-A tag `v<version>` builds every package on GitHub and puts them in a draft release.
+A tag `v<version>` builds the standard packages on GitHub and puts them in a draft release. Build the optional Omarchy package locally.

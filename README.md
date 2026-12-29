@@ -66,6 +66,12 @@ For VPN or WiFi before anyone signs in to the computer, use `sudo` or add `--com
 - NetworkManager for WiFi and wired sign-in.
 - A UniFi site you may manage, or an invitation to one.
 
+## Optional Omarchy widget
+
+On Omarchy, the [native Arch package](docs/development.md#omarchy) adds a Quickshell widget in place of the tray icon. It includes the app and the desktop helper. Use it instead of the two standard Arch packages if you want the widget. Hyprland also works without it.
+
+Run `unifi-remote-bar` in your desktop session. Click the icon to see who is connected, stop the session, block or allow new connections, choose a VPN or open Settings. Right-click to disconnect your VPN or connect the only available VPN. If you need to choose, the panel opens.
+
 ## Remove
 
 `sudo apt purge unifi-remote` removes it with its pairing; `sudo apt remove unifi-remote` keeps the pairing. On Arch Linux, use `sudo pacman -Rc unifi-remote`.

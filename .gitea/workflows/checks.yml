@@ -43,12 +43,15 @@ jobs:
           if (( EUID != 0 )); then as_root=(sudo); fi
           "${as_root[@]}" apt-get -o Acquire::Retries=3 -qq update
           "${as_root[@]}" apt-get -o Acquire::Retries=3 -qq install --no-install-recommends -y \
-            cmake clang nasm pkgconf libwayland-dev libxkbcommon-dev libgtk-4-dev libadwaita-1-dev \
+            cmake clang nasm pkgconf jq libwayland-dev libxkbcommon-dev libgtk-4-dev libadwaita-1-dev \
             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-tools \
             gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
           for plugin in x265enc h265parse avdec_h265; do
             gst-inspect-1.0 "$plugin" >/dev/null
           done
+
+      - name: Check the optional Omarchy widget installer
+        run: bash tests/omarchy/run.sh
 
       - name: Match the release toolchain
         timeout-minutes: 10

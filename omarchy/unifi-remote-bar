@@ -1,0 +1,42 @@
+#!/bin/bash
+# Add the packaged widget to this user's bar or remove its own link.
+set -euo pipefail
+id=io.github.mattvv.unifi-remote
+from=${UNIFI_REMOTE_WIDGET:-/usr/share/unifi-remote/omarchy/$id}
+to=${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/plugins/$id
+
+fail() { echo "unifi-remote-bar: $*" >&2; exit 1; }
+ours() { [[ -L $to && $(readlink -- "$to") == "$from" ]]; }
+if (( $# > 1 )) || { (( $# == 1 )) && [[ $1 != --remove ]]; }; then
+    fail "usage: unifi-remote-bar [--remove]"
+fi
+if [[ -e $to || -L $to ]]; then
+    ours || fail "$to already belongs to another installation. It was left alone."
+elif (( $# )); then
+    exit 0
+fi
+
+command -v omarchy >/dev/null || fail "Run this inside an Omarchy session."
+if (( $# )); then
+    omarchy plugin disable "$id"
+    ours && rm -- "$to"
+    exit
+fi
+[[ $from == /* && -f $from/manifest.json && -f $from/Panel.qml ]] ||
+    fail "No packaged widget at $from."
+if ! ours; then
+    mkdir -p -- "${to%/*}"
+    ln -sT -- "$from" "$to"
+    # Only undo the link created by this invocation if the bar rejects it.
+    trap 'if ours; then rm -- "$to"; fi' EXIT
+fi
+# The shell can take a moment to notice a new widget.
+for _ in {1..20}; do
+    if omarchy plugin list --json | jq -e --arg id "$id" 'any(.[]; .id == $id)' >/dev/null; then
+        omarchy bar put "$id" --before omarchy.network
+        trap - EXIT
+        exit 0
+    fi
+    sleep 0.3
+done
+fail "Omarchy did not discover $id. Check that the bar is running."
