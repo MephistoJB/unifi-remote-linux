@@ -22,10 +22,14 @@ use proto::{
 };
 use rustls::ClientConfig;
 use source::{Codec, Command, Event, View};
-use std::{io, sync::Arc, time::Duration};
+#[cfg(not(target_os = "macos"))]
+use std::io;
+use std::{sync::Arc, time::Duration};
+#[cfg(not(target_os = "macos"))]
+use tokio::task::spawn_blocking;
 use tokio::{
     sync::{mpsc, watch},
-    task::{JoinHandle, spawn_blocking},
+    task::JoinHandle,
     time::{Instant, sleep_until, timeout},
 };
 
@@ -480,6 +484,7 @@ impl Running<'_> {
         if let Some((screen, _)) = self.screen.take() {
             screen.stop().await;
         }
+        #[cfg(not(target_os = "macos"))]
         if let Some(desktop) = self.relock.take() {
             lock_again(&self.setting.sources, desktop).await;
         }
@@ -921,6 +926,7 @@ impl Running<'_> {
                 self.switch(page).await
             }
             Kind::Desktop(_) => Err(Cause::SourceEnded(plain(reason))),
+            #[cfg(not(target_os = "macos"))]
             Kind::LockPage(desktop) if reason == console::FINISHED => {
                 // Kept first: whatever happens from here on, a screen that was locked is locked again.
                 self.relock = desktop.locked.then(|| desktop.clone());
@@ -930,6 +936,7 @@ impl Running<'_> {
                 self.switch(Kind::Desktop(desktop)).await
             }
             Kind::LockPage(_) => {
+                #[cfg(not(target_os = "macos"))]
                 sources.guard.shut();
                 Err(Cause::SourceEnded(
                     "too many wrong passwords for the locked screen".into(),
@@ -948,6 +955,10 @@ impl Running<'_> {
 
     fn may(&self, operation: Operation) -> bool {
         let page = matches!(self.kind, Kind::LockPage(_));
+        #[cfg(target_os = "macos")]
+        if matches!(operation, Operation::Clipboard | Operation::CtrlAltDel) {
+            return false;
+        }
         self.request.ops.contains(&operation)
             && allowed(operation, self.view_only, page, self.input_works)
     }
@@ -1020,6 +1031,7 @@ fn allowed(operation: Operation, view_only: bool, page: bool, input_works: bool)
 }
 
 /// Has logind unlock the desktop, and waits until it says that it is.
+#[cfg(not(target_os = "macos"))]
 pub async fn unlock(sources: &Sources, desktop: &Desktop) -> io::Result<()> {
     let (logind, wanted) = (sources.logind.clone(), desktop.session.clone());
     let opened = spawn_blocking(move || {
@@ -1035,6 +1047,7 @@ pub async fn unlock(sources: &Sources, desktop: &Desktop) -> io::Result<()> {
     opened.await?
 }
 
+#[cfg(not(target_os = "macos"))]
 pub async fn lock_again(sources: &Sources, desktop: Desktop) {
     let logind = sources.logind.clone();
     let locked = spawn_blocking(move || logind.lock(&desktop.session)).await;

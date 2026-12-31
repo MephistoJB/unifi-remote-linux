@@ -1,4 +1,5 @@
 # UniFi for Linux (unofficial)
+> This fork adds [Northstar for Intel macOS](macOS/README.md), an experimental Remote Desktop host sharing the Linux protocol core. The guide below covers Linux.
 
 One Linux app for what UniFi Endpoint does on Windows and macOS: open the computer from UniFi Site Manager, join the site's VPN and WiFi, reach its drives, and share the screen.
 

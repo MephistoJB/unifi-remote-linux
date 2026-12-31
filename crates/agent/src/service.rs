@@ -6,7 +6,10 @@ use crate::{
     screen::Sources,
     store::{Pairing, Settings, Store},
 };
+#[cfg(not(target_os = "macos"))]
 use connect::caller::Refusal;
+#[cfg(target_os = "macos")]
+use crate::Refusal;
 use proto::{
     Secret,
     access::{AccessKey, Password, Typed},

@@ -172,8 +172,8 @@ impl Backend {
             capabilities: Capabilities {
                 desktop: true,
                 input: true,
-                clipboard: true,
-                privileged_control: true,
+                clipboard: !cfg!(target_os = "macos"),
+                privileged_control: !cfg!(target_os = "macos"),
             },
             mac_addresses: addresses,
             access_key_required: password,
