@@ -8,6 +8,8 @@ pairing, relay, WebRTC, session and video packetization sources. The Mac
 target uses SwiftUI, ScreenCaptureKit, VideoToolbox and Quartz events.
 The Mac build only implements Remote Desktop. See the [implementation guide](Architecture.md) for the process model, message formats and failure modes.
 
+The optional `northstar` Cargo feature enables the Mac executable. The bundle script selects it explicitly. Default Linux builds omit that executable.
+
 ## Build and check
 
 Use an Intel Mac with the macOS 15 SDK, Swift 6, current stable Rust,
@@ -16,7 +18,7 @@ CMake and Python 3. Run from the repository root in a local directory.
 ```sh
 export MACOSX_DEPLOYMENT_TARGET=15.0 CARGO_PROFILE_DEV_DEBUG=0
 cargo build --locked -p mock --bin mock
-cargo test --locked -p remote-native -p proto -p source
+cargo test --locked -p remote-native --features remote-native/northstar -p proto -p source
 out=$(mktemp -d)
 OUT_DIR="$out" bash macOS/build.sh
 python3 macOS/smoke.py "$out/Northstar.app"

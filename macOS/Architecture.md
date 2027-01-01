@@ -21,7 +21,7 @@ The left and vertical connections use private pipes. Only the Rust agent handles
 | [Display.swift](Display.swift) | Capture the main display, encode frames and serialize output. |
 | [Input.swift](Input.swift) | Translate browser key codes and normalized pointer positions into Quartz events. |
 
-Linux retains its existing entry points. Swift talks to a separate Rust executable so the UI does not need to own the async runtime. The Rust adapter imports upstream modules by relative path. When merging upstream changes, compare their expected interfaces with the Mac adapters and rerun the mock tests.
+Linux retains its existing entry points. Swift talks to a separate Rust executable so the UI does not need to own the async runtime. Both crates load the same [module list](../crates/agent/src/remote/mod.rs). Each supplies its own machine and screen adapters. The machine adapter defines the capabilities used at registration and during session authorization, as well as the optional relay ping interval. Linux owns the logind lock lifecycle. When merging upstream changes, compare their expected interfaces with the Mac adapters and rerun the mock tests.
 
 ## Connection and session lifetime
 

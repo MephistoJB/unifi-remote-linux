@@ -9,7 +9,7 @@ cargo_home=${CARGO_HOME:-$HOME/.cargo}
 rustup_home=${RUSTUP_HOME:-$HOME/.rustup}
 export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$rustup_home=/rustup --remap-path-prefix=$PWD=/source"
 export CFLAGS="${CFLAGS:+$CFLAGS }-ffile-prefix-map=$cargo_home=/cargo -ffile-prefix-map=$PWD=/source"
-cargo build --locked -p remote-native
+cargo build --locked -p remote-native --features remote-native/northstar
 out=${OUT_DIR:-dist}
 bundle="$out/Northstar.app/Contents"
 mkdir -p "$bundle"/{MacOS,Resources}
