@@ -25,6 +25,7 @@ final class Input {
         "F9":101,"F10":109,"F11":103,"F12":111
     ]
     private func post(_ e: CGEvent?) {
+        // Rebuild modifiers from remote key state so local modifiers do not leak into a remote chord.
         e?.flags = held.reduce(CGEventFlags()) { $0.union(modifiers[$1] ?? []) }
         e?.post(tap:.cghidEventTap)
     }
@@ -39,6 +40,7 @@ final class Input {
         post(CGEvent(mouseEventSource:nil,mouseType:types[Int(id)],mouseCursorPosition:point,mouseButton:b))
     }
     func release() {
+        // Key-up and mouse-up mutate these sets, so iterate snapshots on disconnect.
         for k in Array(held) { key(k,false) }
         for b in Array(buttons) { mouse(b,false) }
         enabled = false
@@ -49,6 +51,7 @@ final class Input {
         switch action {
         case "pointerMove":
             guard let x = data["x"] as? Double, let y = data["y"] as? Double else { return }
+            // The viewer sends fractions of the encoded image. Quartz expects logical display points.
             let bounds = CGDisplayBounds(CGMainDisplayID())
             point = CGPoint(x:min(1,max(0,x))*(bounds.width-1), y:min(1,max(0,y))*(bounds.height-1))
             let id = buttons.min() ?? 0

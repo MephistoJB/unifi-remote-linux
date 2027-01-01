@@ -380,6 +380,7 @@ impl Keeper {
             });
             let report = at(status_at.flatten());
             tokio::select! {
+                // Use an absolute deadline across select iterations. Only incoming traffic resets silent_at.
                 _ = sleep_until(ping_at), if cfg!(target_os = "macos") && online.is_some() => {
                     match timeout(SEND, socket.send(Message::Ping(Default::default()))).await {
                         Ok(Ok(())) => ping_at = Instant::now() + Duration::from_secs(10),

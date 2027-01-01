@@ -44,6 +44,7 @@ final class Host: ObservableObject {
         if viewer != nil { return "Sitzung aktiv" }
         return ["online":"Online","offline":"Offline","unpaired":"Nicht gekoppelt","connecting":"Verbindet …"][state["connection"] as? String ?? ""] ?? "Startet …"
     }
+    // These checks read the grants for this exact build without prompting.
     func check() {
         recording = CGPreflightScreenCaptureAccess()
         control = AXIsProcessTrusted()
@@ -66,6 +67,7 @@ final class Host: ObservableObject {
             while true {
                 let part = pipe.fileHandleForReading.availableData
                 if part.isEmpty { break }
+                // One pipe read can split a JSON line or contain several status updates.
                 pending.append(part)
                 while let end = pending.firstIndex(of:10) {
                     let bytes = pending[..<end]
@@ -78,6 +80,7 @@ final class Host: ObservableObject {
         }
     }
     func update(_ obj:Message) {
+        // Status changes can arrive before the reply to a pending command.
         if let status = obj["state"] as? Message {
             let phase = status["connection"] as? String ?? "unknown"
             if phase != state["connection"] as? String {
@@ -98,6 +101,7 @@ final class Host: ObservableObject {
     func send(_ action:String, _ fields: Message = [:]) {
         guard daemon.isRunning else { return }
         do {
+            // Pairing codes and passwords stay on stdin. Never log the command payload.
             var msg = fields
             msg["action"] = action
             var data = try JSONSerialization.data(withJSONObject:msg)

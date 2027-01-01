@@ -59,6 +59,7 @@ impl Screen {
         frames: Feed,
     ) -> io::Result<Self> {
         let _ = (sources, kind, view);
+        // Resolve the bundled sibling independently of the working directory chosen by Finder.
         let app = std::env::current_exe()?.with_file_name("Northstar");
         let mut child = std::process::Command::new(app)
             .arg("--display")
@@ -67,6 +68,7 @@ impl Screen {
             .spawn()?;
         let socket = child.stdout.take().unwrap();
         let mut writer = child.stdin.take().unwrap();
+        // Separate the blocking command and video pipes so a slow frame cannot stall the sender.
         let (commands, to_write) = threads::channel();
         let commands = Arc::new(commands);
         frames.select(source, Arc::downgrade(&commands));

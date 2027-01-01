@@ -1,3 +1,4 @@
+// Compile the shared modules against the Mac adapters without linking the Linux service.
 #[path = "../../agent/src/backend.rs"]
 mod backend;
 #[path = "../../agent/src/codec.rs"]
@@ -90,6 +91,7 @@ async fn act(service: &Arc<Service>, action: Action) -> Result<(), Refusal> {
         Action::Pause => service.close(true).await,
         Action::Resume => service.close(false).await,
         Action::ViewOnly { enabled } => {
+            // Input is negotiated when capture starts. End the old session before switching to view-only.
             if enabled && service.status().session.is_some() {
                 service.order(Order::Stop).await;
             }
@@ -103,12 +105,14 @@ async fn main() -> io::Result<()> {
     let path = PathBuf::from(std::env::var_os("HOME").ok_or(io::ErrorKind::NotFound)?)
         .join("Library/Application Support/Northstar");
     let store = store::Store::open(&path)?;
+    // Hold the directory lock for the whole process to prevent competing relay registrations.
     let _lock = std::fs::File::open(&path)?;
     _lock.try_lock().map_err(io::Error::other)?;
     let backend = backend::Backend::new(backend::PRODUCTION).map_err(io::Error::other)?;
     let (service, mut task) = Service::start(store, backend, screen::Sources, tls::client(None)?)?;
     let mut status = service.watch();
     let (tx, mut rx) = mpsc::channel(8);
+    // Read the blocking UI pipe off the async runtime so relay heartbeats continue while idle.
     std::thread::spawn(move || {
         for line in io::stdin().lock().lines().map_while(Result::ok) {
             if line.len() > 4096 {

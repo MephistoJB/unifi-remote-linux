@@ -25,6 +25,7 @@ pub fn agent() -> Agent {
     }
 }
 pub fn mac_addresses() -> Vec<String> {
+    // Report hardware ports once each so pairing can match either Ethernet or Wi-Fi.
     let mut out = Vec::new();
     for line in output("/usr/sbin/networksetup", "-listallhardwareports").lines() {
         if let Some(addr) = line

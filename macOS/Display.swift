@@ -6,10 +6,12 @@ typealias Message = [String: Any]
 private let outputLock = NSLock()
 private var reportedFrame = false // Protected by outputLock.
 private func packet(_ type: UInt8, _ body: Data) {
+    // The big-endian length includes the type byte and excludes its own four bytes.
     var count = UInt32(body.count + 1).bigEndian
     var data = withUnsafeBytes(of: &count) { Data($0) }
     data.append(type)
     data.append(body)
+    // Capture events and encoder callbacks share stdout. Keep whole packets together.
     outputLock.lock()
     defer { outputLock.unlock() }
     do { try FileHandle.standardOutput.write(contentsOf: data) }
@@ -44,6 +46,7 @@ func annexB(_ sample: CMSampleBuffer) -> Data? {
     let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [Message]
     let key = attachments?.first?[kCMSampleAttachmentKey_NotSync as String] as? Bool != true
     var result = Data([key ? 1 : 0])
+    // The Rust packetizer expects microseconds after the keyframe flag.
     var micros = UInt64(max(0, sample.presentationTimeStamp.seconds * 1_000_000)).bigEndian
     withUnsafeBytes(of: &micros) { result.append(contentsOf: $0) }
     let prefix = Data([0,0,0,1])
@@ -150,6 +153,7 @@ final class Display: NSObject, SCStreamOutput, SCStreamDelegate {
         let content = try await SCShareableContent.excludingDesktopWindows(false,onScreenWindowsOnly:true)
         guard let d = content.displays.first(where: {$0.displayID == CGMainDisplayID()}) else { throw Failure.display }
         let cfg = SCStreamConfiguration()
+        // Keep the aspect ratio and use even dimensions for the 4:2:0 chroma planes.
         let ratio = min(1.0, 1920.0/Double(d.width),1080.0/Double(d.height))
         cfg.width = Int(Double(d.width)*ratio)/2*2
         cfg.height = Int(Double(d.height)*ratio)/2*2
@@ -169,6 +173,7 @@ final class Display: NSObject, SCStreamOutput, SCStreamDelegate {
             active = true
             let timer = DispatchSource.makeTimerSource(queue:queue)
             timer.schedule(deadline:.now(),repeating:.milliseconds(180))
+            // A static desktop can stop producing samples. Recheck the session before repeating a frame.
             timer.setEventHandler {
                 guard self.permitted, CGMainDisplayID() == d.displayID else { self.stop() }
                 if let image = self.lastImage { enc.submit(image) }
