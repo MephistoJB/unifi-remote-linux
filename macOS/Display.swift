@@ -77,8 +77,12 @@ final class Encoder {
     var last: UInt64 = 0
     init(_ width: Int, _ height: Int) throws {
         var session: VTCompressionSession?
+        // Avoid Intel Broadwell driver stalls on the first captured frame.
+        let specification = [
+            kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: false
+        ] as CFDictionary
         let status = VTCompressionSessionCreate(allocator: nil, width: Int32(width), height: Int32(height),
-            codecType: kCMVideoCodecType_H264, encoderSpecification: nil, imageBufferAttributes: nil,
+            codecType: kCMVideoCodecType_H264, encoderSpecification: specification, imageBufferAttributes: nil,
             compressedDataAllocator: nil, outputCallback: { _, _, status, _, sample in
                 if status == noErr, let sample, let data = annexB(sample) { packet(3, data) }
             }, refcon: nil, compressionSessionOut: &session)
