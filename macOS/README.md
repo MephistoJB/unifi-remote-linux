@@ -73,3 +73,7 @@ For troubleshooting, open Console and filter for Northstar, or run this command.
 ## Version 0.2.0
 
 This release adds the app icon, software H.264 encoding, macOS relay keepalives and session diagnostics. The icon source is `Northstar.png`. The build script generates the standard and Retina representations and packages them in `Northstar.icns` before signing.
+
+## Continuous integration
+
+The [CI workflow](../.github/workflows/ci.yml) runs on pushes to `main` and `native-macos`, and on pull requests into `main`. The Linux job checks the workspace and runs agent, mock, protocol and source tests. The Intel Mac job builds the mock first, checks the optional executable with Clippy, runs the shared tests and verifies the local bundle. Neither job publishes a release or uses device credentials.
