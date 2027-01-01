@@ -4,6 +4,11 @@ cd "$(dirname "$0")/.."
 export MACOSX_DEPLOYMENT_TARGET=15.0
 export CARGO_PROFILE_DEV_DEBUG=0
 [[ "$(uname -m)" == x86_64 ]] || { echo "Build on an Intel Mac"; exit 1; }
+# Keep local workspace and dependency paths out of Rust panic messages and C asserts.
+cargo_home=${CARGO_HOME:-$HOME/.cargo}
+rustup_home=${RUSTUP_HOME:-$HOME/.rustup}
+export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$rustup_home=/rustup --remap-path-prefix=$PWD=/source"
+export CFLAGS="${CFLAGS:+$CFLAGS }-ffile-prefix-map=$cargo_home=/cargo -ffile-prefix-map=$PWD=/source"
 cargo build --locked -p remote-native
 out=${OUT_DIR:-dist}
 bundle="$out/Northstar.app/Contents"
