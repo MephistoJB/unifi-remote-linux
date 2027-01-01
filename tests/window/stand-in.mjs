@@ -71,7 +71,8 @@ class Socket {
 }
 
 export class Remote extends Socket {
-  key = 'ABCD-EFGH-JKLM-NPQR-STUV-WXYZ-2345';
+  // A visibly synthetic value; the window assertions use this exact fixture.
+  key = "fixture-only-remote-access-key";
   carryOut({ command, ...more }) {
     const status = this.status;
     switch (command) {

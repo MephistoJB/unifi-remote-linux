@@ -1,0 +1,42 @@
+# Validate source changes without building, installing, or publishing release packages.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    container: rust:1.100.1-trixie
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install what the build needs
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends cmake clang nasm pkgconf curl \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libwayland-dev libxkbcommon-dev \
+            libgtk-4-dev libadwaita-1-dev
+          rustup component add clippy rustfmt
+      - name: Install pinned cargo-deny
+        run: |
+          v=0.22.2
+          d=cargo-deny-$v-x86_64-unknown-linux-musl
+          curl -sSfL -o "$RUNNER_TEMP/$d.tar.gz" "https://github.com/EmbarkStudios/cargo-deny/releases/download/$v/$d.tar.gz"
+          echo "9f831cfb5d03a5093c0810091a7bd3b5e4724a1288cbe5718d8ce8cef2590adf  $RUNNER_TEMP/$d.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$d.tar.gz" --strip-components=1 -C "$CARGO_HOME/bin" "$d/cargo-deny"
+      - run: cargo fmt --check
+      - name: Check locked dependencies
+        run: |
+          cargo fetch --locked
+          cargo deny --locked check
+      - run: cargo clippy --locked --offline --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --offline -p unifi-remote-agent -p mock
