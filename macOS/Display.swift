@@ -4,6 +4,7 @@ import VideoToolbox
 
 typealias Message = [String: Any]
 private let outputLock = NSLock()
+private var reportedFrame = false // Protected by outputLock.
 private func packet(_ type: UInt8, _ body: Data) {
     var count = UInt32(body.count + 1).bigEndian
     var data = withUnsafeBytes(of: &count) { Data($0) }
@@ -13,6 +14,10 @@ private func packet(_ type: UInt8, _ body: Data) {
     defer { outputLock.unlock() }
     do { try FileHandle.standardOutput.write(contentsOf: data) }
     catch { exit(0) }
+    if type == 3 && !reportedFrame {
+        reportedFrame = true
+        NSLog("Northstar first encoded H264 frame delivered to agent")
+    }
 }
 func event(_ fields: Message) {
     if let data = try? JSONSerialization.data(withJSONObject: fields) { packet(2, data) }
@@ -160,6 +165,7 @@ final class Display: NSObject, SCStreamOutput, SCStreamDelegate {
             encoder = enc
             input.enabled = control && AXIsProcessTrusted()
             event(["type":"ready","width":cfg.width,"height":cfg.height,"input":input.enabled,"encoder":"VideoToolbox"])
+            NSLog("Northstar capture ready, input enabled %d", input.enabled ? 1 : 0)
             active = true
             let timer = DispatchSource.makeTimerSource(queue:queue)
             timer.schedule(deadline:.now(),repeating:.milliseconds(180))
@@ -177,6 +183,7 @@ final class Display: NSObject, SCStreamOutput, SCStreamDelegate {
             if type == "start" && stream == nil {
                 do { try await start(control:cmd["control"] as? Bool == true) }
                 catch {
+                    NSLog("Northstar capture failed, error code %ld", (error as NSError).code)
                     event(["type":"failed","code":"display","message":"Check screen recording permission, login and H.264 availability."])
                     return
                 }

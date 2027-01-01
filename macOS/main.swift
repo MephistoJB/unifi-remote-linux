@@ -79,6 +79,13 @@ final class Host: ObservableObject {
     }
     func update(_ obj:Message) {
         if let status = obj["state"] as? Message {
+            let phase = status["connection"] as? String ?? "unknown"
+            if phase != state["connection"] as? String {
+                NSLog("Northstar relay %@", phase)
+            }
+            if (state["session"] != nil) != (status["session"] != nil) {
+                NSLog("Northstar session %@", status["session"] == nil ? "ended" : "started")
+            }
             state = status
             if connected { needsPassword = false }
         } else {
