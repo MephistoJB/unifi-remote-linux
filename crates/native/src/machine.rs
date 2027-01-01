@@ -31,10 +31,10 @@ pub fn mac_addresses() -> Vec<String> {
         if let Some(addr) = line
             .strip_prefix("Ethernet Address: ")
             .and_then(mac_address)
+            && !out.contains(&addr)
+            && addr != "00:00:00:00:00:00"
         {
-            if !out.contains(&addr) && addr != "00:00:00:00:00:00" {
-                out.push(addr)
-            }
+            out.push(addr)
         }
     }
     out

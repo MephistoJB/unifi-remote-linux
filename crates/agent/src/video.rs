@@ -86,6 +86,7 @@ impl Delivery {
     }
 
     /// How many frames have gone out.
+    #[cfg(target_os = "linux")]
     pub fn frames(&self) -> u64 {
         self.frames.load(Ordering::Relaxed)
     }

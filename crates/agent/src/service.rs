@@ -1,5 +1,7 @@
 //! The service: what it knows, and what a person may ask it to do.
 
+#[cfg(target_os = "macos")]
+use crate::Refusal;
 use crate::{
     backend::{Backend, Problem},
     link, machine,
@@ -8,8 +10,6 @@ use crate::{
 };
 #[cfg(not(target_os = "macos"))]
 use connect::caller::Refusal;
-#[cfg(target_os = "macos")]
-use crate::Refusal;
 use proto::{
     Secret,
     access::{AccessKey, Password, Typed},
