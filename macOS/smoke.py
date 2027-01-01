@@ -1,6 +1,7 @@
 """Offline checks for the packaged app. Does not request screen or input access."""
 import json
 import os
+import plistlib
 from pathlib import Path
 import subprocess
 import sys
@@ -10,6 +11,15 @@ bundle = Path(sys.argv[1]).resolve()
 binary = bundle / "Contents" / "MacOS" / "Northstar"
 service = binary.parent / "remote-native"
 subprocess.run(["codesign", "--verify", "--deep", "--strict", bundle], check=True)
+info = plistlib.loads((bundle / "Contents/Info.plist").read_bytes())
+icon = bundle / "Contents/Resources" / info["CFBundleIconFile"]
+assert icon.read_bytes()[:4] == b"icns"
+with tempfile.TemporaryDirectory() as folder:
+    iconset = Path(folder) / "Northstar.iconset"
+    subprocess.run(["iconutil", "-c", "iconset", icon, "-o", iconset], check=True)
+    for size in (16, 32, 128, 256, 512):
+        for suffix in ("", "@2x"):
+            assert (iconset / f"icon_{size}x{size}{suffix}.png").is_file()
 for path in [binary, service]:
     subprocess.run(["lipo", path, "-verify_arch", "x86_64"], check=True)
 assert subprocess.run([binary, "--display"], input=b"", timeout=5).returncode == 64
@@ -24,4 +34,4 @@ with tempfile.TemporaryDirectory() as home:
     messages = [json.loads(line) for line in reply.stdout.splitlines()]
     assert messages[0]["state"]["connection"] == "unpaired"
     assert any(msg.get("error") == "badCode" for msg in messages)
-print("PASS: bundle, Intel binaries, helper guard, H.264 SPS/PPS/IDR, unpaired startup, invalid code")
+print("PASS: bundle, icon sizes, Intel binaries, helper guard, H.264 SPS/PPS/IDR, unpaired startup, invalid code")

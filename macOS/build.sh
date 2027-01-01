@@ -15,6 +15,18 @@ bundle="$out/Northstar.app/Contents"
 mkdir -p "$bundle"/{MacOS,Resources}
 swiftc -O -target x86_64-apple-macosx15.0 macOS/*.swift -o "$bundle/MacOS/Northstar"
 install -m 755 target/debug/remote-native "$bundle/MacOS/remote-native"
+# Render each standard point size at both display scales before signing.
+icons=$(mktemp -d)
+trap 'rm -rf "$icons"' EXIT
+setdir="$icons/Northstar.iconset"
+mkdir "$setdir"
+for size in 16 32 128 256 512; do
+    base="$setdir/icon_${size}x${size}"
+    sips -z "$size" "$size" macOS/Northstar.png --out "$base.png" >/dev/null
+    pixels=$((size * 2))
+    sips -z "$pixels" "$pixels" macOS/Northstar.png --out "$base@2x.png" >/dev/null
+done
+iconutil -c icns "$setdir" -o "$bundle/Resources/Northstar.icns"
 cp LICENSE "$bundle/Resources/LICENSE"
 cp macOS/Info.plist "$bundle/Info.plist"
 codesign -f -s - "$bundle/MacOS/remote-native"

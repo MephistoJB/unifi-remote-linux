@@ -121,7 +121,7 @@ struct Panel: View {
     var body: some View {
         VStack(alignment:.leading,spacing:18) {
             HStack(spacing:12) {
-                Image(systemName:"display.2").font(.largeTitle).foregroundStyle(.teal)
+                Image(nsImage: NSApplication.shared.applicationIconImage).resizable().frame(width: 48, height: 48)
                 VStack(alignment:.leading) {
                     Text("Northstar").font(.title2.bold())
                     Text(ProcessInfo.processInfo.hostName).foregroundStyle(.secondary)
