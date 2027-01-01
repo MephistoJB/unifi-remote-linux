@@ -1,10 +1,12 @@
+<img src="Northstar.png" width="100" alt="Northstar">
+
 # Northstar for Intel Macs
 
 Experimental, unofficial Remote Desktop host for macOS 15 on x86_64.
 Linux keeps the upstream application. Both targets compile the same Rust
 pairing, relay, WebRTC, session and video packetization sources. The Mac
 target uses SwiftUI, ScreenCaptureKit, VideoToolbox and Quartz events.
-The Mac build only implements Remote Desktop.
+The Mac build only implements Remote Desktop. See the [implementation guide](Architecture.md) for the process model, message formats and failure modes.
 
 ## Build and check
 
@@ -18,7 +20,7 @@ cargo test --locked -p remote-native -p proto -p source
 out=$(mktemp -d)
 OUT_DIR="$out" bash macOS/build.sh
 python3 macOS/smoke.py "$out/Northstar.app"
-open "$out/Northstar.app"
+echo "$out/Northstar.app"
 ```
 
 The bundle is signed ad hoc for local development. Move it to Applications
@@ -36,7 +38,36 @@ Pairing state persists in ~/Library/Application Support/Northstar.
 Keep the app open in an unlocked user session. Only the main display is
 supported. There is no login service, clipboard sync or lock-screen control.
 
-Automated tests cover local mock registration and signaling through the
-WebRTC offer, plus synthetic H.264 encoding. A live test still needs a real
-site to accept the macOS registration, a viewer to answer and a check of
-video, pointer and keyboard input, view-only mode and disconnection.
+## Install and update
+
+1. Quit Northstar and save a copy of the previous app outside Applications.
+2. Copy the complete bundle to `/Applications/Northstar.app` and launch it.
+3. In System Settings → Privacy & Security, grant Screen & System Audio Recording and Accessibility. The German UI labels are *Bildschirmaufnahme* and *Bedienungshilfen*.
+4. After an ad hoc update the previous switches may still appear enabled. If *Status prüfen* shows empty circles, remove the old entries and add the installed copy again. Relaunch the app and check both indicators.
+5. On first use, generate a Remote Desktop setup code for this client in Site Manager and enter it under *Koppeln*. Existing pairings survive a bundle replacement.
+
+To roll back, quit the app, restore the saved bundle and repeat the permission check. To remove the pairing, use *Kopplung aufheben* before uninstalling. Treat the application support directory as confidential.
+
+## Verify the connection
+
+The automated tests use a local mock through the WebRTC offer. The smoke test checks the signed bundle, all icon sizes, both Intel binaries, the display worker launch guard, a synthetic H.264 keyframe and invalid input handling. Neither test sends screen contents to a remote viewer.
+
+For a live check, connect from another device using Site Manager. Confirm that a moving window updates, click in a blank document and enter a test word. Enable *Nur ansehen*, reconnect and confirm input is blocked. Finally pause access and verify that the viewer disconnects. Repeat after changing the encoder or relay behavior.
+
+For troubleshooting, open Console and filter for Northstar, or run this command.
+
+```sh
+/usr/bin/log show --last 10m --style compact --predicate 'process == "Northstar" AND eventMessage BEGINSWITH "Northstar "'
+```
+
+| Last observation | What to check |
+| --- | --- |
+| Relay offline | Check network reachability and whether the client is still paired. |
+| Relay online only | Open a fresh viewer for the correct client. Online confirms the relay handshake only. |
+| Session started without capture | Check screen permissions, the active login and the main display. |
+| First frame delivered but viewer still loading | Check the WebRTC connection and viewer decoding. The log confirms local delivery to the Rust agent only. |
+| Video works without input | Check *Nur ansehen*, Accessibility and the viewer's control permission. |
+
+## Version 0.2.0
+
+This release adds the app icon, software H.264 encoding, macOS relay keepalives and session diagnostics. The icon source is `Northstar.png`. The build script generates the standard and Retina representations and packages them in `Northstar.icns` before signing.
