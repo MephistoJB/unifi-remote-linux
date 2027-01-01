@@ -1,6 +1,6 @@
 //! Frames as RTP packets.
 
-#[cfg_attr(target_os = "macos", path = "video/queue.rs")]
+#[path = "video/queue.rs"]
 mod queue;
 
 use crate::{

@@ -1,28 +1,6 @@
-// Compile the shared modules against the Mac adapters without linking the Linux service.
-#[path = "../../agent/src/backend.rs"]
-mod backend;
-#[path = "../../agent/src/codec.rs"]
-mod codec;
-#[path = "../../agent/src/link.rs"]
-mod link;
-#[path = "../../agent/src/network.rs"]
-mod network;
-#[path = "../../agent/src/peer.rs"]
-mod peer;
-#[path = "../../agent/src/rate.rs"]
-mod rate;
-#[path = "../../agent/src/service.rs"]
-mod service;
-#[path = "../../agent/src/session.rs"]
-mod session;
-#[path = "../../agent/src/shortcut.rs"]
-mod shortcut;
-#[path = "../../agent/src/store.rs"]
-mod store;
-#[path = "../../agent/src/tls.rs"]
-mod tls;
-#[path = "../../agent/src/video.rs"]
-mod video;
+#[path = "../../agent/src/remote/mod.rs"]
+mod remote;
+use remote::{backend, codec, link, network, peer, rate, service, session, shortcut, store, tls, video};
 pub use store::Priority;
 mod machine;
 mod screen;

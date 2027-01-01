@@ -1,4 +1,12 @@
 use proto::setup::{Agent, PLATFORM, mac_address, version_field};
+pub const CAPABILITIES: proto::setup::Capabilities = proto::setup::Capabilities {
+    desktop: true,
+    input: true,
+    clipboard: false,
+    privileged_control: false,
+};
+pub const RELAY_PING: Option<std::time::Duration> = Some(std::time::Duration::from_secs(10));
+
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 fn output(cmd: &str, arg: &str) -> String {
     std::process::Command::new(cmd)

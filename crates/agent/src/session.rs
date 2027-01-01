@@ -22,11 +22,7 @@ use proto::{
 };
 use rustls::ClientConfig;
 use source::{Codec, Command, Event, View};
-#[cfg(not(target_os = "macos"))]
-use std::io;
 use std::{sync::Arc, time::Duration};
-#[cfg(not(target_os = "macos"))]
-use tokio::task::spawn_blocking;
 use tokio::{
     sync::{mpsc, watch},
     task::JoinHandle,
@@ -486,7 +482,7 @@ impl Running<'_> {
         }
         #[cfg(not(target_os = "macos"))]
         if let Some(desktop) = self.relock.take() {
-            lock_again(&self.setting.sources, desktop).await;
+            crate::screen::lock_again(&self.setting.sources, desktop).await;
         }
     }
 
@@ -930,7 +926,7 @@ impl Running<'_> {
             Kind::LockPage(desktop) if reason == console::FINISHED => {
                 // Kept first: whatever happens from here on, a screen that was locked is locked again.
                 self.relock = desktop.locked.then(|| desktop.clone());
-                let opened = unlock(sources, &desktop).await;
+                let opened = crate::screen::unlock(sources, &desktop).await;
                 opened.map_err(|error| Cause::Failed(format!("unlocking the screen: {error}")))?;
                 log::info!("session {}: the screen was unlocked", self.request.session);
                 self.switch(Kind::Desktop(desktop)).await
@@ -955,11 +951,8 @@ impl Running<'_> {
 
     fn may(&self, operation: Operation) -> bool {
         let page = matches!(self.kind, Kind::LockPage(_));
-        #[cfg(target_os = "macos")]
-        if matches!(operation, Operation::Clipboard | Operation::CtrlAltDel) {
-            return false;
-        }
         self.request.ops.contains(&operation)
+            && supported(operation)
             && allowed(operation, self.view_only, page, self.input_works)
     }
 
@@ -1020,6 +1013,17 @@ impl Running<'_> {
     }
 }
 
+/// Enforce the same limits we advertise during registration, even for an
+/// overbroad viewer request. Session permissions can restrict these further.
+fn supported(operation: Operation) -> bool {
+    match operation {
+        Operation::View => machine::CAPABILITIES.desktop,
+        Operation::Control => machine::CAPABILITIES.input,
+        Operation::Clipboard => machine::CAPABILITIES.clipboard,
+        Operation::CtrlAltDel => machine::CAPABILITIES.privileged_control,
+    }
+}
+
 /// Whether something that was asked for can be had. On the page that opens a locked screen a viewer
 /// types even when it may only watch: that input never reaches the desktop.
 fn allowed(operation: Operation, view_only: bool, page: bool, input_works: bool) -> bool {
@@ -1027,32 +1031,6 @@ fn allowed(operation: Operation, view_only: bool, page: bool, input_works: bool)
         Operation::View => true,
         Operation::Control => input_works && (page || !view_only),
         Operation::Clipboard | Operation::CtrlAltDel => input_works && !view_only,
-    }
-}
-
-/// Has logind unlock the desktop, and waits until it says that it is.
-#[cfg(not(target_os = "macos"))]
-pub async fn unlock(sources: &Sources, desktop: &Desktop) -> io::Result<()> {
-    let (logind, wanted) = (sources.logind.clone(), desktop.session.clone());
-    let opened = spawn_blocking(move || {
-        logind.unlock(&wanted)?;
-        for _ in 0..50 {
-            match logind.desktop() {
-                Some(now) if now.session == wanted && !now.locked => return Ok(()),
-                _ => std::thread::sleep(Duration::from_millis(100)),
-            }
-        }
-        Err(io::Error::other("it stayed locked"))
-    });
-    opened.await?
-}
-
-#[cfg(not(target_os = "macos"))]
-pub async fn lock_again(sources: &Sources, desktop: Desktop) {
-    let logind = sources.logind.clone();
-    let locked = spawn_blocking(move || logind.lock(&desktop.session)).await;
-    if !matches!(locked, Ok(Ok(()))) {
-        log::error!("the screen could not be locked again");
     }
 }
 
@@ -1081,6 +1059,27 @@ pub fn servers(request: &Request, registered: &[IceServer]) -> Vec<IceServer> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_capabilities_match_session_permissions() {
+        assert!(supported(Operation::View));
+        assert!(supported(Operation::Control));
+        assert!(!allowed(Operation::Control, true, false, true));
+        assert!(!allowed(Operation::Control, false, false, false));
+        assert!(allowed(Operation::Control, false, false, true));
+        #[cfg(target_os = "linux")]
+        {
+            assert!(supported(Operation::Clipboard));
+            assert!(supported(Operation::CtrlAltDel));
+            assert_eq!(machine::RELAY_PING, None);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            assert!(!supported(Operation::Clipboard));
+            assert!(!supported(Operation::CtrlAltDel));
+            assert_eq!(machine::RELAY_PING, Some(Duration::from_secs(10)));
+        }
+    }
 
     #[test]
     fn watching_leaves_only_the_password_page_open_to_input() {

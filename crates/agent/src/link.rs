@@ -368,7 +368,8 @@ impl Keeper {
         online: &mut Option<Instant>,
     ) -> End {
         let mut silent_at = Instant::now() + WELCOME;
-        let mut ping_at = Instant::now() + Duration::from_secs(10);
+        let next_ping = || machine::RELAY_PING.map(|interval| Instant::now() + interval);
+        let mut ping_at = next_ping();
         let mut silence = WELCOME;
         let mut told: Option<(Status, Instant)> = None;
         loop {
@@ -381,9 +382,9 @@ impl Keeper {
             let report = at(status_at.flatten());
             tokio::select! {
                 // Use an absolute deadline across select iterations. Only incoming traffic resets silent_at.
-                _ = sleep_until(ping_at), if cfg!(target_os = "macos") && online.is_some() => {
+                _ = at(ping_at), if ping_at.is_some() && online.is_some() => {
                     match timeout(SEND, socket.send(Message::Ping(Default::default()))).await {
-                        Ok(Ok(())) => ping_at = Instant::now() + Duration::from_secs(10),
+                        Ok(Ok(())) => ping_at = next_ping(),
                         Ok(Err(error)) => return lost(error),
                         Err(_) => return lost("relay ping timed out"),
                     }
@@ -404,7 +405,7 @@ impl Keeper {
                             };
                         }
                         Ok(Some(Ok(Message::Binary(_)))) => return lost("a binary frame"),
-                        Ok(Some(Ok(Message::Pong(_)))) if cfg!(target_os = "macos") => {
+                        Ok(Some(Ok(Message::Pong(_)))) if ping_at.is_some() => {
                             log::debug!("UniFi relay pong");
                             None
                         }
